@@ -43,14 +43,14 @@ NYNM Quant dirancang dengan **arsitektur isomorfik (*pure TypeScript shared core
                                  ▼                  ▼
                   ┌──────────────────────┐   ┌───────────────────────────────┐
                   │ src/services/        │   │ src/hooks/                    │
-                  │   dataClient.ts      │   │   useBinanceMarkStream.ts     │
+                  │   dataClient.ts      │   │   useBinanceDynamicStream.ts  │
                   └───┬──────────────┬───┘   └───────────────┬───────────────┘
           Local/LAN   │              │ Static Host           │ 1 Combined WS
-      (auto-detect)   ▼              ▼ (Netlify/?mode=direct)│ (only active/pending)
+      (auto-detect)   ▼              ▼ (Netlify/?mode=direct)│ (Top-N+BTC+Paper)
       ┌────────────────────┐  ┌─────────────────────────┐    ▼
       │ Express Backend    │  │ Browser Direct Scanner  │  wss://fstream.binance.com
       │ server/index.ts    │  │ shared/scannerCore.ts   │    /market/stream?streams=
-      │ server/scanner.ts  │  │ shared/binanceClient.ts │    <sym>@markPrice@1s/...
+      │ server/scanner.ts  │  │ shared/binanceClient.ts │    @markPrice@1s + @kline_15m
       │ server/binance.ts  │  │ (Plain CORS, 0 preflight│
       │ (IPv4-first Agent) │  │  no US AWS 451 block)   │
       └─────────┬──────────┘  └────────────┬────────────┘
@@ -100,7 +100,7 @@ NYNM Quant dirancang dengan **arsitektur isomorfik (*pure TypeScript shared core
 | :--- | :--- |
 | `src/App.tsx` | State utama aplikasi: auto-scan (`120d`), Top-N (`16`), Vol (`$25M+`), `paperAccount` + `paperAccountRef` (atomic mutation tanpa race condition), smart `localStorage` persistence (instan untuk perubahan struktural, throttle 5d + `beforeunload` untuk markPrice), koneksi `useBinanceMarkStream`, local TTL sweep 15d, `lockedPlans`, dual-pane responsive layout, dan toast/PWA modal. |
 | `src/services/dataClient.ts` | Client data hybrid (`fetchMarketScan`, `fetchPairChart`, `fetchFallbackQuotes` anti-zombie-position dengan `fetchedAt`). |
-| `src/hooks/useBinanceMarkStream.ts` | Hook WebSocket aman rate-limit (`wss://fstream.binance.com/market/stream`) khusus pair aktif/pending, 0 REST weight, 1 koneksi gabungan, 0 frame keluar, debounce 600ms, backoff 2d–30d (reset hanya di `onmessage`), offline/online handler, watchdog 20d, coalesced flush 750ms. |
+| `src/hooks/useBinanceDynamicStream.ts` | Hook WebSocket **Full Dinamis** aman rate-limit (`wss://fstream.binance.com/market/stream`, `@markPrice@1s` + `@kline_15m` untuk seluruh Top-N + BTC + Paper + Locked): 0 REST weight, 1 koneksi gabungan, 0 frame keluar, flush langsung dari `onmessage` (`~850ms`, kebal background throttling), pelacakan `high`/`low` intra-batch, event `onCandleClose` (`k.x === true`, debounced `1.8d`) untuk auto re-eval tepat saat candle M15 tutup, backoff `2d–30d` (reset hanya di `onmessage`), offline/online handler, & watchdog `25d`. |
 | `src/hooks/usePwa.ts` | Lifecycle PWA: deteksi standalone/iOS/LAN HTTP, `beforeinstallprompt`, registrasi `/sw.js`, deteksi update SW & 1-click `applyUpdate()`, status online/offline. |
 | `src/components/TopBar.tsx` | Header sticky: ikon aplikasi, BTC regime pill, kontrol Top (`16/20/30/40`), Vol (`$15M/$25M/$50M/$100M`), Auto-refresh, tombol `Scan Live`, dan tombol Install PWA. |
 | `src/components/RegimeStrip.tsx` | 4 kartu ringkasan pasar: Setup Layak (`Prime A+/A`, `B+`), Breadth M15 (Bull/Bear bar), Volatilitas & Biaya rata-rata, serta BTC MTF + bobot API `x/2400`. |
@@ -156,7 +156,7 @@ Semua indikator struktur dihitung pada **candle tertutup (*closed-candle discipl
 ## 5. Strategi Paper Trading, Backtest & Temuan Empiris (JANGAN DIREGRESI!)
 
 ### Default Konfigurasi Aktif (`DEFAULT_PAPER_CONFIG`)
-- **Universe Scanner:** `Top 16 Pair` likuid, `Vol ≥ $25M`, `Auto Refresh 120d`.
+- **Universe Scanner:** `Top 16 Pair` likuid, `Vol ≥ $25M`, Mode default **`Live WS` (Full Dinamis)** — 1× bootstrap awal lalu 100% live 1 detik via WebSocket dan auto re-eval senyap tepat saat candle M15 tutup (`:00/:15/:30/:45`), dengan opsi polling opsional `60d/120d/Manual`.
 - **Modal Awal:** `150 USDT`
 - **Leverage:** Mode **`AUTO`** (memilih leverage minimum per trade agar 10 slot muat di `$150`, dengan batas aman **`Liq Price >= 1.35×` jarak SL**), atau `MANUAL` bebas `1–125x`.
 - **Max Posisi (Open + Pending):** `10` (bisa diketik bebas `1–30`).
@@ -282,7 +282,8 @@ git push origin main
 | `5db43ce` | WebSocket real-time 1 detik Binance Futures (`/market/stream`, `@markPrice@1s`) aman rate-limit + pill `WS Live 1d (N)` di Paper Desk. |
 | `f7af4dc` | Deep scan #2 (6 bug): stale-HTTP vs WS 1d guard, reset backoff WS hanya di `onmessage` + listener `offline`, perbaikan `fundingPnlUsd` kartu mobile, fallback `Max Posisi 10`, sinkronisasi nominal Reset, & perbaikan JSX `<em>future leakage</em>` + countdown `<1m`. |
 | `72fde1f` | Penambahan dokumen serah terima teknis lengkap `HANDOVER.md`. |
-| *(latest)* | Perbaikan eksekusi tab background (Brave/Chrome): wall-clock `nextRefreshAt` + `visibilitychange` catch-up scan, flush WS langsung di `onmessage`, & pelacakan `high`/`low` intra-batch agar sentuhan Limit/TP/SL di tab background tidak terlewat. |
+| `a55a5cb` | Perbaikan eksekusi tab background (Brave/Chrome): wall-clock `nextRefreshAt` + `visibilitychange` catch-up scan, flush WS langsung di `onmessage`, & pelacakan `high`/`low` intra-batch agar sentuhan Limit/TP/SL di tab background tidak terlewat. |
+| *(latest)* | **Mode Full Dinamis WebSocket (`useBinanceDynamicStream`):** 1 soket gabungan `@markPrice@1s` + `@kline_15m` untuk Top-N + BTC + Paper + Locked; live harga BTC/tabel/drawer, live candlestick & Delta/CVD in-place di `PairChart` (`● LIVE`, 0 flicker), TopBar default `Live WS · M15 MM:SS`, serta auto re-eval senyap tepat saat candle M15 tutup (`k.x === true` + wall-clock fallback) sehingga kuota REST turun ~90%. |
 
 ---
 

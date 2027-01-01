@@ -6,6 +6,7 @@ import {
   HistogramSeries,
   LineSeries,
   LineStyle,
+  type ISeriesApi,
   type SeriesMarker,
   type Time,
 } from 'lightweight-charts';
@@ -15,17 +16,28 @@ import type {
   PairAnalysis,
   PairDetailChartResponse,
 } from '../../shared/types';
+import type { LiveKlineTick } from '../hooks/useBinanceDynamicStream';
 import { formatLocalClock } from '../utils/format';
 import { fetchPairChart } from '../services/dataClient';
 
 interface PairChartProps {
   pair: PairAnalysis;
   activeLockedPlan?: LockedTradePlan | null;
+  liveKline?: LiveKlineTick;
+  syncKey?: number;
 }
 
-export function PairChart({ pair, activeLockedPlan }: PairChartProps) {
+export function PairChart({ pair, activeLockedPlan, liveKline, syncKey }: PairChartProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const focusTriggerRef = useRef<(() => void) | null>(null);
+  const candleSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
+  const deltaSeriesRef = useRef<ISeriesApi<'Histogram'> | null>(null);
+  const cvdSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
+  const chartMetaRef = useRef<{
+    symbol: string;
+    lastCandleTime: number;
+    prevClosedCvd: number;
+  } | null>(null);
   const [chartData, setChartData] = useState<PairDetailChartResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -44,7 +56,7 @@ export function PairChart({ pair, activeLockedPlan }: PairChartProps) {
     let active = true;
     const controller = new AbortController();
 
-    setLoading(true);
+    setLoading((prev) => (chartData?.symbol === pair.symbol ? prev : true));
     setError(null);
     setChartData((prev) => (prev?.symbol === pair.symbol ? prev : null));
 
@@ -65,7 +77,7 @@ export function PairChart({ pair, activeLockedPlan }: PairChartProps) {
       active = false;
       controller.abort();
     };
-  }, [pair.symbol, reloadTick]);
+  }, [pair.symbol, reloadTick, syncKey]);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -163,6 +175,15 @@ export function PairChart({ pair, activeLockedPlan }: PairChartProps) {
         close: c.close,
       })),
     );
+    candleSeriesRef.current = candleSeries;
+    const lastCandle = chartData.candles[chartData.candles.length - 1];
+    const prevCvdPoint =
+      chartData.cvd.length >= 2 ? chartData.cvd[chartData.cvd.length - 2].value : 0;
+    chartMetaRef.current = {
+      symbol: chartData.symbol,
+      lastCandleTime: lastCandle ? lastCandle.time : 0,
+      prevClosedCvd: prevCvdPoint,
+    };
 
     // Prominent "AWAL SINYAL" marker + "SL REF" marker (only when spaced far enough to avoid text overlap) + optional "LOCK" marker
     const markers: SeriesMarker<Time>[] = [];
@@ -271,6 +292,8 @@ export function PairChart({ pair, activeLockedPlan }: PairChartProps) {
           color: c.delta >= 0 ? 'rgba(52, 211, 153, 0.5)' : 'rgba(251, 113, 133, 0.5)',
         })),
       );
+      deltaSeriesRef.current = deltaSeries;
+      cvdSeriesRef.current = null;
     } else {
       const cvdSeries = chart.addSeries(LineSeries, {
         priceScaleId: 'cvd',
@@ -283,6 +306,8 @@ export function PairChart({ pair, activeLockedPlan }: PairChartProps) {
         scaleMargins: { top: 0.78, bottom: 0.02 },
       });
       cvdSeries.setData(chartData.cvd.map((p) => ({ time: p.time as Time, value: p.value })));
+      cvdSeriesRef.current = cvdSeries;
+      deltaSeriesRef.current = null;
     }
 
     if (activeLockedPlan) {
@@ -407,16 +432,85 @@ export function PairChart({ pair, activeLockedPlan }: PairChartProps) {
 
     return () => {
       focusTriggerRef.current = null;
+      candleSeriesRef.current = null;
+      deltaSeriesRef.current = null;
+      cvdSeriesRef.current = null;
+      chartMetaRef.current = null;
       observer.disconnect();
       chart.remove();
     };
-  }, [chartData, pair, activeLockedPlan, showKeyLevels, lowerMode, hasTriggerTime, prov.triggerCandleTime, prov.slAnchorCandleTime, prov.triggerLabel]);
+  }, [
+    chartData,
+    pair.symbol,
+    pair.tickSize,
+    pair.pricePrecision,
+    pair.tradePlan.direction,
+    pair.tradePlan.archetype,
+    pair.tradePlan.entryIdeal,
+    pair.tradePlan.stopLoss,
+    pair.tradePlan.tp1,
+    pair.tradePlan.tp2,
+    pair.tradePlan.netRR1,
+    pair.tradePlan.netRR2,
+    activeLockedPlan,
+    showKeyLevels,
+    lowerMode,
+    hasTriggerTime,
+    prov.triggerCandleTime,
+    prov.slAnchorCandleTime,
+    prov.triggerLabel,
+  ]);
+
+  // Smooth in-place 1s WebSocket candlestick & Delta/CVD updates (ZERO chart re-creation / flicker!)
+  useEffect(() => {
+    const meta = chartMetaRef.current;
+    const cs = candleSeriesRef.current;
+    if (!liveKline || !meta || !cs || meta.symbol !== pair.symbol) return;
+    const timeSec = Math.floor(liveKline.openTime / 1000);
+    if (!Number.isFinite(timeSec) || timeSec < meta.lastCandleTime) return;
+    try {
+      cs.update({
+        time: timeSec as Time,
+        open: liveKline.open,
+        high: liveKline.high,
+        low: liveKline.low,
+        close: liveKline.close,
+      });
+      if (deltaSeriesRef.current) {
+        deltaSeriesRef.current.update({
+          time: timeSec as Time,
+          value: liveKline.delta,
+          color: liveKline.delta >= 0 ? 'rgba(52, 211, 153, 0.5)' : 'rgba(251, 113, 133, 0.5)',
+        });
+      }
+      if (cvdSeriesRef.current) {
+        cvdSeriesRef.current.update({
+          time: timeSec as Time,
+          value: meta.prevClosedCvd + liveKline.delta,
+        });
+      }
+      if (timeSec > meta.lastCandleTime) {
+        meta.lastCandleTime = timeSec;
+      }
+    } catch {
+      // ignore out-of-order candle update during timeframe boundary rollover
+    }
+  }, [liveKline, pair.symbol, lowerMode]);
 
   return (
     <div className="overflow-hidden rounded-xl border border-white/[0.07] bg-[#11161F]">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] bg-[#171D28] px-3 py-2 text-[11px]">
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-mono font-semibold text-slate-200">{pair.baseAsset} · M15</span>
+          {liveKline && (
+            <span
+              title="Candle & Delta bergerak live via WebSocket Binance"
+              className="inline-flex items-center gap-1 rounded border border-emerald-400/30 bg-emerald-400/12 px-1 py-0 text-[9px] font-semibold text-emerald-200"
+            >
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+              LIVE
+            </span>
+          )}
           {activeLockedPlan && (
             <span className="inline-flex items-center gap-1 rounded border border-teal-400/35 bg-teal-400/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-teal-200">
               <LockSimple size={9} weight="fill" /> LOCKED

@@ -93,6 +93,7 @@ export function evaluateLockedPlanStatus(
 interface LockedPlansBarProps {
   plans: LockedTradePlan[];
   pairsBySymbol: Map<string, PairAnalysis>;
+  livePrices?: Record<string, number>;
   selectedSymbol: string | null;
   onSelectSymbol: (symbol: string) => void;
   onUnlock: (symbol: string) => void;
@@ -101,6 +102,7 @@ interface LockedPlansBarProps {
 export function LockedPlansBar({
   plans,
   pairsBySymbol,
+  livePrices,
   selectedSymbol,
   onSelectSymbol,
   onUnlock,
@@ -118,7 +120,8 @@ export function LockedPlansBar({
         <div className="flex flex-1 items-center gap-2 overflow-x-auto pb-0.5 sm:flex-wrap sm:pb-0">
           {plans.map((plan) => {
             const live = pairsBySymbol.get(plan.symbol);
-            const st = evaluateLockedPlanStatus(plan, live?.markPrice ?? null);
+            const livePx = livePrices?.[plan.symbol] ?? live?.markPrice ?? null;
+            const st = evaluateLockedPlanStatus(plan, livePx);
             const isSel = plan.symbol === selectedSymbol;
 
             return (

@@ -38,6 +38,7 @@ interface ScannerTableProps {
   selectedSymbol: string | null;
   lockedSymbols: Set<string>;
   paperAccount?: PaperAccountState;
+  livePrices?: Record<string, number>;
   isLoading: boolean;
   onSelectSymbol: (symbol: string) => void;
   onVisibleSymbolsChange?: (symbols: string[]) => void;
@@ -164,6 +165,7 @@ export function ScannerTable({
   selectedSymbol,
   lockedSymbols,
   paperAccount,
+  livePrices,
   isLoading,
   onSelectSymbol,
   onVisibleSymbolsChange,
@@ -445,7 +447,7 @@ export function ScannerTable({
                       </div>
                       <div className="mt-0.5 flex items-center gap-2 text-xs">
                         <span className="num font-medium text-slate-200">
-                          ${formatPrice(pair.markPrice, pair.pricePrecision)}
+                          ${formatPrice(livePrices?.[pair.symbol] ?? pair.markPrice, pair.pricePrecision)}
                         </span>
                         <span
                           className={`num text-[11px] ${
@@ -702,7 +704,7 @@ export function ScannerTable({
                           </div>
                           <div className="mt-0.5 flex items-center gap-1 text-[10px]">
                             <span className="num text-slate-300">
-                              {formatPrice(pair.markPrice, pair.pricePrecision)}
+                              {formatPrice(livePrices?.[pair.symbol] ?? pair.markPrice, pair.pricePrecision)}
                             </span>
                             <span
                               className={`num text-[10px] ${

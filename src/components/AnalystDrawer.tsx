@@ -17,6 +17,7 @@ import {
 } from '@phosphor-icons/react';
 import type { LockedTradePlan, PairAnalysis } from '../../shared/types';
 import type { AutoEntryStatus } from '../../shared/paperEngine';
+import type { LiveKlineTick } from '../hooks/useBinanceDynamicStream';
 import {
   directionBadgeClass,
   formatCompactUsd,
@@ -50,6 +51,10 @@ interface AnalystDrawerProps {
   onPlacePaperOrder?: (pair: PairAnalysis) => void;
   hasPaperPositionOrOrder?: boolean;
   autoEntryStatus?: AutoEntryStatus | null;
+  livePrice?: number;
+  liveFundingRate?: number;
+  liveKline?: LiveKlineTick;
+  chartSyncKey?: number;
   onCopySuccess: (msg: string) => void;
   onBackToScanner?: () => void;
 }
@@ -81,6 +86,10 @@ export function AnalystDrawer({
   onPlacePaperOrder,
   hasPaperPositionOrOrder,
   autoEntryStatus,
+  livePrice,
+  liveFundingRate,
+  liveKline,
+  chartSyncKey,
   onCopySuccess,
   onBackToScanner,
 }: AnalystDrawerProps) {
@@ -140,9 +149,11 @@ export function AnalystDrawer({
 
   const tp = pair.tradePlan;
   const prov = tp.provenance;
+  const activeMarkPrice = livePrice ?? pair.markPrice;
+  const activeFundingRate = liveFundingRate ?? pair.fundingRate;
   const isActionable = tp.direction !== 'NEUTRAL' && tp.archetype !== 'NO_SETUP';
   const showingLocked = Boolean(lockedPlan && planViewMode === 'LOCKED');
-  const lockedStatus = lockedPlan ? evaluateLockedPlanStatus(lockedPlan, pair.markPrice) : null;
+  const lockedStatus = lockedPlan ? evaluateLockedPlanStatus(lockedPlan, activeMarkPrice) : null;
 
   const displayEntryIdeal = showingLocked && lockedPlan ? lockedPlan.entryIdeal : tp.entryIdeal;
   const displayEntryLow = showingLocked && lockedPlan ? lockedPlan.entryZoneLow : tp.entryZoneLow;
@@ -207,7 +218,7 @@ export function AnalystDrawer({
       notionalUsd,
       leverage,
       triggeredAt:
-        pair.markPrice >= tp.entryZoneLow && pair.markPrice <= tp.entryZoneHigh ? Date.now() : null,
+        activeMarkPrice >= tp.entryZoneLow && activeMarkPrice <= tp.entryZoneHigh ? Date.now() : null,
     });
     setPlanViewMode('LOCKED');
     onCopySuccess(`Plan ${pair.symbol} dikunci — angka tidak akan berubah saat auto-scan.`);
@@ -278,7 +289,7 @@ export function AnalystDrawer({
             </div>
             <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-slate-400">
               <span className="num font-semibold text-slate-100">
-                ${formatPrice(pair.markPrice, pair.pricePrecision)}
+                ${formatPrice(activeMarkPrice, pair.pricePrecision)}
               </span>
               <span
                 className={`num ${
@@ -288,7 +299,7 @@ export function AnalystDrawer({
                 24j {formatPct(pair.priceChange24hPct, 2)}
               </span>
               <span className="num text-[11px]">
-                Fund {(pair.fundingRate * 100).toFixed(4)}% ({formatFundingCountdown(pair.nextFundingTime)})
+                Fund {(activeFundingRate * 100).toFixed(4)}% ({formatFundingCountdown(pair.nextFundingTime)})
               </span>
             </div>
           </div>
@@ -351,7 +362,12 @@ export function AnalystDrawer({
 
       {/* Independently Scrollable Body */}
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3 sm:p-3.5">
-        <PairChart pair={pair} activeLockedPlan={showingLocked ? lockedPlan : null} />
+        <PairChart
+          pair={pair}
+          activeLockedPlan={showingLocked ? lockedPlan : null}
+          liveKline={liveKline}
+          syncKey={chartSyncKey}
+        />
 
         {/* Soft Segmented Tabs */}
         <div className="grid grid-cols-3 gap-1 rounded-xl border border-white/[0.06] bg-[#10151E] p-1 text-xs">

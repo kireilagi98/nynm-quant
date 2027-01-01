@@ -6,15 +6,19 @@ import {
   SlidersHorizontal,
 } from '@phosphor-icons/react';
 import type { BtcContext } from '../../shared/types';
+import type { BinanceStreamStatus } from '../hooks/useBinanceDynamicStream';
 import { formatPct, formatPrice } from '../utils/format';
 
 interface TopBarProps {
   btcContext: BtcContext | null;
+  liveBtcPrice?: number;
+  streamStatus?: BinanceStreamStatus;
   universeLimit: number;
   minVolumeM: number;
-  autoRefreshSec: number;
+  autoRefreshSec: number; // -1 = Live WS (Full Dinamis), 0 = Manual, >0 = polling seconds
   nextRefreshIn: number | null;
   isScanning: boolean;
+  isSyncingBg?: boolean;
   showInstallButton?: boolean;
   onChangeUniverseLimit: (limit: number) => void;
   onChangeMinVolumeM: (vol: number) => void;
@@ -23,13 +27,23 @@ interface TopBarProps {
   onInstallClick?: () => void;
 }
 
+function formatMmSs(totalSec: number): string {
+  const s = Math.max(0, Math.floor(totalSec));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+}
+
 export function TopBar({
   btcContext,
+  liveBtcPrice,
+  streamStatus,
   universeLimit,
   minVolumeM,
   autoRefreshSec,
   nextRefreshIn,
   isScanning,
+  isSyncingBg,
   showInstallButton,
   onChangeUniverseLimit,
   onChangeMinVolumeM,
@@ -38,6 +52,9 @@ export function TopBar({
   onInstallClick,
 }: TopBarProps) {
   const [mobileSettingsOpen, setMobileSettingsOpen] = useState(false);
+  const isDynamicMode = autoRefreshSec === -1;
+  const activeBtcPrice = liveBtcPrice ?? btcContext?.price ?? 0;
+  const busySpin = Boolean(isScanning || isSyncingBg);
 
   const btcTone =
     btcContext?.regime === 'TRENDING_UP'
@@ -88,7 +105,7 @@ export function TopBar({
                 <span className="font-mono font-semibold text-slate-200">BTC</span>
               </div>
               <span className="num text-xs font-semibold text-slate-100">
-                ${formatPrice(btcContext.price, 1)}
+                ${formatPrice(activeBtcPrice, 1)}
               </span>
               <span
                 className={`num text-xs font-medium ${
@@ -142,22 +159,54 @@ export function TopBar({
               </select>
             </div>
 
-            <div className="hidden items-center gap-1.5 rounded-lg border border-white/[0.07] bg-[#181F2B] px-2.5 py-1.5 text-xs md:flex">
-              <label htmlFor="auto-refresh" className="text-[11px] text-slate-400">
-                Auto
+            <div
+              title={
+                isDynamicMode
+                  ? `Mode Full Dinamis WebSocket (${streamStatus?.symbolCount ?? 0} pair live 1 detik) — sinyal M15 otomatis dievaluasi ulang tepat saat candle M15 tutup`
+                  : 'Interval refresh polling otomatis'
+              }
+              className={`hidden items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs md:flex ${
+                isDynamicMode && streamStatus?.state === 'LIVE'
+                  ? 'border-emerald-400/30 bg-emerald-400/[0.08]'
+                  : 'border-white/[0.07] bg-[#181F2B]'
+              }`}
+            >
+              {isDynamicMode && (
+                <span
+                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                    streamStatus?.state === 'LIVE'
+                      ? 'animate-pulse bg-emerald-400'
+                      : 'animate-pulse bg-amber-400'
+                  }`}
+                />
+              )}
+              <label htmlFor="auto-refresh" className="sr-only">
+                Mode Update Live
               </label>
               <select
                 id="auto-refresh"
                 value={autoRefreshSec}
                 onChange={(e) => onChangeAutoRefresh(Number(e.target.value))}
-                className="num cursor-pointer bg-transparent font-medium text-slate-100 focus:outline-none"
+                className={`num cursor-pointer bg-transparent font-medium focus:outline-none ${
+                  isDynamicMode && streamStatus?.state === 'LIVE'
+                    ? 'text-emerald-200'
+                    : 'text-slate-100'
+                }`}
               >
+                <option value={-1} className="bg-[#151B24]">Live WS</option>
+                <option value={60} className="bg-[#151B24]">Scan 60d</option>
+                <option value={120} className="bg-[#151B24]">Scan 120d</option>
                 <option value={0} className="bg-[#151B24]">Manual</option>
-                <option value={60} className="bg-[#151B24]">60d</option>
-                <option value={120} className="bg-[#151B24]">120d</option>
-                <option value={300} className="bg-[#151B24]">5m</option>
               </select>
-              {autoRefreshSec > 0 && nextRefreshIn !== null && !isScanning && (
+              {isDynamicMode && nextRefreshIn !== null && (
+                <span
+                  title="Sisa waktu menuju penutupan candle M15 berikutnya (evaluasi sinyal otomatis)"
+                  className="num text-[10.5px] text-emerald-300/85"
+                >
+                  {isSyncingBg ? 'Sync M15...' : `M15 ${formatMmSs(nextRefreshIn)}`}
+                </span>
+              )}
+              {!isDynamicMode && autoRefreshSec > 0 && nextRefreshIn !== null && !busySpin && (
                 <span className="num text-[11px] text-teal-300">{nextRefreshIn}d</span>
               )}
             </div>
@@ -192,11 +241,28 @@ export function TopBar({
             <button
               type="button"
               onClick={onScanNow}
-              disabled={isScanning}
-              className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-teal-300/40 bg-teal-400/90 px-3 py-1.5 text-xs font-semibold text-[#081519] shadow-sm transition hover:bg-teal-300 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60 sm:px-3.5"
+              disabled={busySpin}
+              title={
+                isDynamicMode
+                  ? 'Paksa sinkronisasi penuh OI, Orderbook, & 6 Pilar sekarang (normalnya otomatis tiap close M15)'
+                  : 'Jalankan scan penuh sekarang'
+              }
+              className={`inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60 sm:px-3 ${
+                isDynamicMode
+                  ? 'border-white/[0.1] bg-[#181F2B] text-slate-200 hover:border-teal-400/40 hover:text-teal-200'
+                  : 'border-teal-300/40 bg-teal-400/90 text-[#081519] shadow-sm hover:bg-teal-300'
+              }`}
             >
-              <ArrowsClockwise size={14} weight="bold" className={isScanning ? 'animate-spin' : ''} />
-              <span>{isScanning ? 'Scanning...' : 'Scan Live'}</span>
+              <ArrowsClockwise size={14} weight="bold" className={busySpin ? 'animate-spin text-teal-300' : ''} />
+              <span>
+                {isScanning
+                  ? 'Memuat...'
+                  : isSyncingBg
+                    ? 'Sync...'
+                    : isDynamicMode
+                      ? 'Sync'
+                      : 'Scan Live'}
+              </span>
             </button>
           </div>
         </div>
@@ -207,7 +273,7 @@ export function TopBar({
             <div className="flex items-center gap-2">
               <Pulse size={13} className="shrink-0 text-teal-300" weight="bold" />
               <span className="num font-semibold text-slate-100">
-                BTC ${formatPrice(btcContext.price, 0)}
+                BTC ${formatPrice(activeBtcPrice, 0)}
               </span>
               <span
                 className={`num ${
@@ -260,7 +326,7 @@ export function TopBar({
             </div>
             <div>
               <label htmlFor="m-auto" className="block text-[10px] text-slate-400">
-                Auto Scan
+                Mode Update
               </label>
               <select
                 id="m-auto"
@@ -268,10 +334,10 @@ export function TopBar({
                 onChange={(e) => onChangeAutoRefresh(Number(e.target.value))}
                 className="num mt-1 w-full rounded-md border border-white/10 bg-[#10151E] px-2 py-1.5 text-xs text-slate-100"
               >
+                <option value={-1}>Live WS (Dinamis)</option>
+                <option value={60}>Scan 60d</option>
+                <option value={120}>Scan 120d</option>
                 <option value={0}>Manual</option>
-                <option value={60}>60 detik</option>
-                <option value={120}>120 detik</option>
-                <option value={300}>5 menit</option>
               </select>
             </div>
           </div>

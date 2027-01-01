@@ -21,7 +21,11 @@ import {
   sanitizePaperConfig,
   type RealtimePriceTick,
 } from '../shared/paperEngine';
-import { useBinanceMarkStream } from './hooks/useBinanceMarkStream';
+import {
+  useBinanceDynamicStream,
+  type DynamicMarketTick,
+  type LiveKlineTick,
+} from './hooks/useBinanceDynamicStream';
 import { usePwa } from './hooks/usePwa';
 import { fetchFallbackQuotes, fetchMarketScan } from './services/dataClient';
 import { TopBar } from './components/TopBar';
@@ -118,6 +122,7 @@ export function App() {
   const [visibleSymbols, setVisibleSymbols] = useState<string[]>([]);
   const [mobileView, setMobileView] = useState<'SCANNER' | 'ANALYST'>('SCANNER');
   const [isScanning, setIsScanning] = useState(false);
+  const [isSyncingBg, setIsSyncingBg] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [installGuideOpen, setInstallGuideOpen] = useState(false);
@@ -125,16 +130,22 @@ export function App() {
 
   const [universeLimit, setUniverseLimit] = useState<number>(16);
   const [minVolumeM, setMinVolumeM] = useState<number>(25);
-  const [autoRefreshSec, setAutoRefreshSec] = useState<number>(120);
+  // -1 = Full Dynamic Live WebSocket (auto re-evaluates cleanly on every M15 candle close!)
+  const [autoRefreshSec, setAutoRefreshSec] = useState<number>(-1);
   const [nextRefreshIn, setNextRefreshIn] = useState<number | null>(null);
+
+  // Live 1s WebSocket overlays (kept separate from scanData so charts & table rows never flicker/jump!)
+  const [livePrices, setLivePrices] = useState<Record<string, number>>({});
+  const [liveKlines, setLiveKlines] = useState<Record<string, LiveKlineTick>>({});
+  const [liveFunding, setLiveFunding] = useState<Record<string, number>>({});
 
   const scanSeqRef = useRef(0);
   const scanAbortRef = useRef<AbortController | null>(null);
   const autoRefreshRef = useRef(autoRefreshSec);
   autoRefreshRef.current = autoRefreshSec;
-  const isScanningRef = useRef(isScanning);
-  isScanningRef.current = isScanning;
+  const isScanningRef = useRef(false);
   const nextRefreshAtRef = useRef<number | null>(null);
+  const lastScannedM15BucketRef = useRef<number>(0);
 
   const [riskMode, setRiskMode] = useState<'USD' | 'PCT'>(() => readStoredRiskMode());
   const [riskFixedUsd, setRiskFixedUsd] = useState<number>(() =>
@@ -212,14 +223,19 @@ export function App() {
   }, [riskMode, riskFixedUsd, equityUsdt, riskPct, leverage]);
 
   const runScan = useCallback(
-    async (force = false) => {
+    async (force = false, silent = false) => {
       const seq = ++scanSeqRef.current;
       scanAbortRef.current?.abort();
       const controller = new AbortController();
       scanAbortRef.current = controller;
 
-      setIsScanning(true);
-      setError(null);
+      isScanningRef.current = true;
+      if (silent) {
+        setIsSyncingBg(true);
+      } else {
+        setIsScanning(true);
+        setError(null);
+      }
       const scanStartedAt = Date.now();
       try {
         const json = await fetchMarketScan(
@@ -227,6 +243,7 @@ export function App() {
           controller.signal,
         );
         if (seq !== scanSeqRef.current) return;
+        lastScannedM15BucketRef.current = Math.floor(Date.now() / 900_000);
         setScanData(json);
         // Prevent zombie positions: fetch live quotes for any active/pending symbol that fell outside Top-N scan
         const scannedSet = new Set(json.pairs.map((p) => p.symbol));
@@ -298,10 +315,14 @@ export function App() {
         }
       } catch (err) {
         if ((err as Error)?.name === 'AbortError' || seq !== scanSeqRef.current) return;
-        setError(err instanceof Error ? err.message : 'Terjadi kesalahan saat scanning Binance.');
+        if (!silent) {
+          setError(err instanceof Error ? err.message : 'Terjadi kesalahan saat scanning Binance.');
+        }
       } finally {
         if (seq === scanSeqRef.current) {
+          isScanningRef.current = false;
           setIsScanning(false);
+          setIsSyncingBg(false);
         }
       }
     },
@@ -315,34 +336,60 @@ export function App() {
     };
   }, [runScan]);
 
-  // Wall-clock Auto-Refresh scheduler: immune to Brave/Chrome background-tab setInterval throttling
-  // (previously `prev - 1` stretched a 2-minute scan into 2 hours when tab was in background!)
+  // Wall-clock scheduler:
+  // - Mode `-1` (Full Dynamic Live WS): displays exact countdown to next M15 close (`:00/:15/:30/:45`)
+  //   and provides a safety wall-clock fallback (+4s grace) if WS missed a `k.x === true` close frame.
+  // - Mode `> 0` (polling fallback): wall-clock interval immune to background-tab throttling.
   const checkDueAutoRefresh = useCallback(() => {
-    const sec = autoRefreshRef.current;
-    if (sec <= 0) return;
-    const dueAt = nextRefreshAtRef.current;
-    if (dueAt === null) {
-      nextRefreshAtRef.current = Date.now() + sec * 1000;
-      setNextRefreshIn(sec);
+    const mode = autoRefreshRef.current;
+    const now = Date.now();
+    if (mode === -1) {
+      const currBucket = Math.floor(now / 900_000);
+      const nextBoundaryMs = (currBucket + 1) * 900_000;
+      const remSec = Math.max(0, Math.ceil((nextBoundaryMs - now) / 1000));
+      setNextRefreshIn(remSec);
+      // Safety fallback: if we rolled past a new M15 boundary by >= 4s and haven't synced this candle yet
+      if (
+        lastScannedM15BucketRef.current > 0 &&
+        currBucket > lastScannedM15BucketRef.current &&
+        now - currBucket * 900_000 >= 4_000 &&
+        !isScanningRef.current
+      ) {
+        lastScannedM15BucketRef.current = currBucket;
+        void runScan(true, true);
+      }
       return;
     }
-    const remainingSec = Math.max(0, Math.ceil((dueAt - Date.now()) / 1000));
+
+    if (mode <= 0) return;
+    const dueAt = nextRefreshAtRef.current;
+    if (dueAt === null) {
+      nextRefreshAtRef.current = now + mode * 1000;
+      setNextRefreshIn(mode);
+      return;
+    }
+    const remainingSec = Math.max(0, Math.ceil((dueAt - now) / 1000));
     setNextRefreshIn(remainingSec);
     if (remainingSec === 0 && !isScanningRef.current) {
-      nextRefreshAtRef.current = Date.now() + sec * 1000;
-      setNextRefreshIn(sec);
-      void runScan(true);
+      nextRefreshAtRef.current = now + mode * 1000;
+      setNextRefreshIn(mode);
+      void runScan(true, false);
     }
   }, [runScan]);
 
   useEffect(() => {
-    if (autoRefreshSec <= 0) {
+    if (autoRefreshSec === 0) {
       nextRefreshAtRef.current = null;
       setNextRefreshIn(null);
       return;
     }
-    nextRefreshAtRef.current = Date.now() + autoRefreshSec * 1000;
-    setNextRefreshIn(autoRefreshSec);
+    if (autoRefreshSec > 0) {
+      nextRefreshAtRef.current = Date.now() + autoRefreshSec * 1000;
+      setNextRefreshIn(autoRefreshSec);
+    } else {
+      nextRefreshAtRef.current = null;
+      checkDueAutoRefresh();
+    }
     const id = window.setInterval(checkDueAutoRefresh, 1000);
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
@@ -433,42 +480,145 @@ export function App() {
     }, 3200);
   }, []);
 
-  // Primitive sorted key so 1-second markPrice updates NEVER trigger unnecessary WebSocket reconnects
-  const paperStreamSymbolsKey = useMemo(() => {
+  // Primitive sorted union of ALL desk symbols (scanner Top-N + BTC + Paper open/pending + Locked plans)
+  // Using a primitive string key guarantees ZERO unnecessary WebSocket reconnects on 1s price ticks!
+  const watchedStreamSymbolsKey = useMemo(() => {
+    const syms = new Set<string>();
+    if (scanData?.pairs.length) {
+      syms.add('BTCUSDT');
+      for (const p of scanData.pairs) syms.add(p.symbol);
+    }
+    for (const p of paperAccount.openPositions) syms.add(p.symbol);
+    for (const o of paperAccount.pendingOrders) syms.add(o.symbol);
+    for (const sym of Object.keys(lockedPlans)) syms.add(sym);
+    return Array.from(syms).sort().join(',');
+  }, [scanData?.pairs, paperAccount.openPositions, paperAccount.pendingOrders, lockedPlans]);
+
+  const paperWatchedSymbolCount = useMemo(() => {
     const syms = new Set<string>();
     for (const p of paperAccount.openPositions) syms.add(p.symbol);
     for (const o of paperAccount.pendingOrders) syms.add(o.symbol);
-    return Array.from(syms).sort().join(',');
+    return syms.size;
   }, [paperAccount.openPositions, paperAccount.pendingOrders]);
 
-  const handleRealtimeMarkTicks = useCallback(
-    (ticks: ReadonlyMap<string, RealtimePriceTick>) => {
-      const res = processRealtimePriceTicks(paperAccountRef.current, ticks, Date.now());
-      if (res.changed) {
-        paperAccountRef.current = res.account;
-        setPaperAccount(res.account);
-        if (res.events.length > 0) {
-          const msg =
-            res.events.length === 1
-              ? `[Paper Live] ${res.events[0]}`
-              : `[Paper Live] ${res.events[0]} (+${res.events.length - 1} aksi lainnya)`;
-          showToast(msg);
+  const handleDynamicStreamBatch = useCallback(
+    (updates: ReadonlyMap<string, DynamicMarketTick>) => {
+      const now = Date.now();
+      const pricePatch: Record<string, number> = {};
+      const klinePatch: Record<string, LiveKlineTick> = {};
+      const fundingPatch: Record<string, number> = {};
+      const paperTicks = new Map<string, RealtimePriceTick>();
+
+      let hasPrice = false;
+      let hasKline = false;
+      let hasFunding = false;
+
+      for (const [sym, tick] of updates.entries()) {
+        if (tick.markPrice !== undefined && tick.markPrice > 0) {
+          pricePatch[sym] = tick.markPrice;
+          hasPrice = true;
+          paperTicks.set(sym, {
+            symbol: sym,
+            markPrice: tick.markPrice,
+            high: tick.high,
+            low: tick.low,
+            fundingRate: tick.fundingRate,
+          });
+        } else if (tick.kline && tick.kline.close > 0) {
+          pricePatch[sym] = tick.kline.close;
+          hasPrice = true;
+        }
+        if (tick.kline) {
+          klinePatch[sym] = tick.kline;
+          hasKline = true;
+        }
+        if (tick.fundingRate !== undefined) {
+          fundingPatch[sym] = tick.fundingRate;
+          hasFunding = true;
         }
       }
-      // Piggyback unthrottled WS tick to fire overdue auto-scan right on 2-min wall clock even in background tabs
-      if (
-        autoRefreshRef.current > 0 &&
-        nextRefreshAtRef.current !== null &&
-        Date.now() >= nextRefreshAtRef.current &&
-        !isScanningRef.current
-      ) {
+
+      if (hasPrice) {
+        setLivePrices((prev) => ({ ...prev, ...pricePatch }));
+      }
+      if (hasKline) {
+        setLiveKlines((prev) => ({ ...prev, ...klinePatch }));
+      }
+      if (hasFunding) {
+        setLiveFunding((prev) => ({ ...prev, ...fundingPatch }));
+      }
+
+      // Live real-time 1s Paper Trading execution (fills, TP1+BE, TP2, SL, Liq, 8h funding)
+      if (paperTicks.size > 0) {
+        const res = processRealtimePriceTicks(paperAccountRef.current, paperTicks, now);
+        if (res.changed) {
+          paperAccountRef.current = res.account;
+          setPaperAccount(res.account);
+          if (res.events.length > 0) {
+            const msg =
+              res.events.length === 1
+                ? `[Paper Live] ${res.events[0]}`
+                : `[Paper Live] ${res.events[0]} (+${res.events.length - 1} aksi lainnya)`;
+            showToast(msg);
+          }
+        }
+      }
+
+      // Live trigger update for any user Locked Plans
+      if (hasPrice) {
+        setLockedPlans((prev) => {
+          const keys = Object.keys(prev);
+          if (keys.length === 0) return prev;
+          let changed = false;
+          const next = { ...prev };
+          for (const sym of keys) {
+            const lp = prev[sym];
+            if (lp.triggeredAt) continue;
+            const px = pricePatch[sym];
+            if (!px) continue;
+            const hitEntry =
+              lp.direction === 'LONG' ? px <= lp.entryZoneHigh : px >= lp.entryZoneLow;
+            if (hitEntry) {
+              next[sym] = { ...lp, triggeredAt: now };
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      }
+
+      // Piggyback unthrottled WS tick so overdue schedules fire on time even in background tabs
+      if (autoRefreshRef.current !== 0 && !isScanningRef.current) {
         checkDueAutoRefresh();
       }
     },
     [showToast, checkDueAutoRefresh],
   );
 
-  const paperStreamStatus = useBinanceMarkStream(paperStreamSymbolsKey, handleRealtimeMarkTicks);
+  const handleM15CandleClose = useCallback(
+    (_closedOpenTime: number) => {
+      if (autoRefreshRef.current !== -1) return;
+      if (isScanningRef.current) return;
+      lastScannedM15BucketRef.current = Math.floor(Date.now() / 900_000);
+      void runScan(true, true);
+    },
+    [runScan],
+  );
+
+  const dynamicStreamStatus = useBinanceDynamicStream(
+    watchedStreamSymbolsKey,
+    handleDynamicStreamBatch,
+    handleM15CandleClose,
+  );
+
+  const paperStreamStatus = useMemo(
+    () => ({
+      state: paperWatchedSymbolCount > 0 ? dynamicStreamStatus.state : ('IDLE' as const),
+      symbolCount: paperWatchedSymbolCount,
+      lastTickAt: dynamicStreamStatus.lastTickAt,
+    }),
+    [paperWatchedSymbolCount, dynamicStreamStatus.state, dynamicStreamStatus.lastTickAt],
+  );
 
   // Lightweight local TTL expiry sweep (0 network calls) so pending orders expire promptly even if offline
   useEffect(() => {
@@ -558,16 +708,19 @@ export function App() {
     <div className="min-h-[100dvh] bg-[#0F131A] text-[#E6EDF6]">
       <TopBar
         btcContext={scanData?.btcContext ?? null}
+        liveBtcPrice={livePrices.BTCUSDT}
+        streamStatus={dynamicStreamStatus}
         universeLimit={universeLimit}
         minVolumeM={minVolumeM}
         autoRefreshSec={autoRefreshSec}
         nextRefreshIn={nextRefreshIn}
         isScanning={isScanning}
+        isSyncingBg={isSyncingBg}
         showInstallButton={showInstallButton}
         onChangeUniverseLimit={setUniverseLimit}
         onChangeMinVolumeM={setMinVolumeM}
         onChangeAutoRefresh={setAutoRefreshSec}
-        onScanNow={() => void runScan(true)}
+        onScanNow={() => void runScan(true, false)}
         onInstallClick={() => void handleInstallClick()}
       />
 
@@ -604,6 +757,7 @@ export function App() {
         <LockedPlansBar
           plans={lockedPlansList}
           pairsBySymbol={pairsBySymbol}
+          livePrices={livePrices}
           selectedSymbol={selectedPair?.symbol ?? null}
           onSelectSymbol={handleSelectSymbol}
           onUnlock={handleUnlockPlan}
@@ -651,6 +805,7 @@ export function App() {
               selectedSymbol={selectedPair?.symbol ?? null}
               lockedSymbols={lockedSymbolsSet}
               paperAccount={paperAccount}
+              livePrices={livePrices}
               isLoading={isScanning}
               onSelectSymbol={handleSelectSymbol}
               onVisibleSymbolsChange={setVisibleSymbols}
@@ -680,6 +835,10 @@ export function App() {
               onPlacePaperOrder={handleManualPaperOrder}
               hasPaperPositionOrOrder={selectedHasPaper}
               autoEntryStatus={selectedAutoEntryStatus}
+              livePrice={selectedPair ? livePrices[selectedPair.symbol] : undefined}
+              liveFundingRate={selectedPair ? liveFunding[selectedPair.symbol] : undefined}
+              liveKline={selectedPair ? liveKlines[selectedPair.symbol] : undefined}
+              chartSyncKey={scanData?.scannedAt}
               onCopySuccess={showToast}
               onBackToScanner={() => setMobileView('SCANNER')}
             />

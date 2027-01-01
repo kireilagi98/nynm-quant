@@ -33,7 +33,7 @@ import {
 } from '../../shared/paperEngine';
 import { runHistoricalBacktest, type BacktestProgress } from '../../shared/backtestEngine';
 import { browserBinanceClient } from '../services/dataClient';
-import type { BinanceStreamStatus } from '../hooks/useBinanceMarkStream';
+import type { BinanceStreamStatus } from '../hooks/useBinanceDynamicStream';
 import { formatLocalClock, formatPrice, gradeBadgeClass } from '../utils/format';
 
 type TerminalTab = 'POSITIONS' | 'PENDING' | 'HISTORY' | 'BACKTEST';
