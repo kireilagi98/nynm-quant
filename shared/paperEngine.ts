@@ -26,6 +26,8 @@ export const DEFAULT_PAPER_CONFIG: PaperConfig = {
   excludeBtc: true,
   requireH4Alignment: true,
   requireTrendEnergy: true,
+  requireCoreSetup: true,
+  maxSameDirection: 3,
 };
 
 const MAINT_MARGIN_RATE = 0.005; // 0.5% conservative Binance tier-1 isolated MMR + liquidation fee buffer
@@ -113,6 +115,13 @@ export function sanitizePaperConfig(partial?: Partial<PaperConfig>): PaperConfig
       base.requireH4Alignment !== undefined ? Boolean(base.requireH4Alignment) : true,
     requireTrendEnergy:
       base.requireTrendEnergy !== undefined ? Boolean(base.requireTrendEnergy) : true,
+    requireCoreSetup:
+      base.requireCoreSetup !== undefined ? Boolean(base.requireCoreSetup) : true,
+    maxSameDirection: clamp(
+      Number.isFinite(Number(base.maxSameDirection)) ? Math.round(Number(base.maxSameDirection)) : 3,
+      0,
+      30,
+    ),
   };
 }
 
@@ -125,8 +134,28 @@ export function passesAutoEntryFilter(pair: PairAnalysis, config: PaperConfig): 
   if (dir === 'NEUTRAL' || pair.tradePlan.archetype === 'NO_SETUP') return false;
   if (config.excludeBtc && pair.symbol === 'BTCUSDT') return false;
   if (config.requireH4Alignment && pair.h4Bias !== dir) return false;
-  if (config.requireTrendEnergy && (pair.adxM15 < 20 || pair.m15AtrPct < 0.4)) return false;
+  if (config.requireTrendEnergy && (pair.adxM15 < 20 || pair.m15AtrPct < 0.7)) return false;
+  if (
+    config.requireCoreSetup &&
+    pair.tradePlan.archetype !== 'VWAP_PULLBACK' &&
+    pair.tradePlan.archetype !== 'HTF_BREAK_RETEST'
+  ) {
+    return false;
+  }
   return true;
+}
+
+/** Prevents correlated crypto beta pile-up (e.g., 10 simultaneous LONGs blowing up on one BTC wick) */
+export function passesDirectionalExposureCap(
+  account: PaperAccountState,
+  direction: Exclude<Direction, 'NEUTRAL'>,
+): boolean {
+  const cap = account.config.maxSameDirection;
+  if (!cap || cap <= 0) return true;
+  const currentSameDir =
+    account.openPositions.filter((p) => p.direction === direction).length +
+    account.pendingOrders.filter((o) => o.direction === direction).length;
+  return currentSameDir < cap;
 }
 
 export function createInitialPaperAccount(
@@ -613,15 +642,21 @@ export function evaluatePositionAgainstBar(
   let nextWallet = funded.walletBalance;
   let updatedPos = funded.position;
 
-  // 1. Liquidation check FIRST (worst-case honest check)
+  // 1. Liquidation vs Stop Loss exact physical ordering:
+  // On Binance Futures, Liquidation only beats SL if Liq is closer to entry than SL (liqBeforeSl),
+  // OR if price gapped past Liq on bar open. Otherwise Stop Loss triggers FIRST before price reaches Liq!
   const hitLiq = isLong ? bar.low <= updatedPos.liqPrice : bar.high >= updatedPos.liqPrice;
-  if (hitLiq) {
+  const gappedPastLiq =
+    bar.open !== undefined &&
+    (isLong ? bar.open <= updatedPos.liqPrice : bar.open >= updatedPos.liqPrice);
+  const hitSl = isLong ? bar.low <= updatedPos.stopLoss : bar.high >= updatedPos.stopLoss;
+
+  if (hitLiq && (updatedPos.liqBeforeSl || gappedPastLiq || !hitSl)) {
     const res = finalizePosition(nextWallet, updatedPos, updatedPos.liqPrice, 'LIQUIDATED', bar.time, config);
     return { walletBalance: res.walletBalance, position: null, closedRecord: res.record };
   }
 
   // 2. Stop Loss / Break-Even check SECOND (conservative: SL wins over TP if both touched inside same bar)
-  const hitSl = isLong ? bar.low <= updatedPos.stopLoss : bar.high >= updatedPos.stopLoss;
   if (hitSl) {
     const reason: PaperCloseReason = updatedPos.tp1Hit ? 'TP1_BE' : 'SL_HIT';
     const res = finalizePosition(nextWallet, updatedPos, updatedPos.stopLoss, reason, bar.time, config);
@@ -1015,6 +1050,12 @@ export function processLiveScanTick(
       }
       if (!eligibleGrades.has(pair.grade)) continue;
       if (!passesAutoEntryFilter(pair, nextState.config)) continue;
+      if (
+        pair.tradePlan.direction !== 'NEUTRAL' &&
+        !passesDirectionalExposureCap(nextState, pair.tradePlan.direction)
+      ) {
+        continue;
+      }
       if ((nextState.symbolCooldownUntil[pair.symbol] ?? 0) > now) continue;
 
       const placed = placeLimitOrder(nextState, pair, 'AUTO', now);

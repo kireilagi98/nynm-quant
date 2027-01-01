@@ -27,7 +27,9 @@ export interface PaperConfig {
   /** Principled Auto-Entry discipline filters */
   excludeBtc: boolean; // Keep BTC as regime compass; focus M15 scalping on trending altcoins
   requireH4Alignment: boolean; // Require H4 === H1 === M15 full multi-timeframe confluence
-  requireTrendEnergy: boolean; // Anti-chop: require ADX(14) >= 20 and M15 ATR >= 0.40%
+  requireTrendEnergy: boolean; // In-play volatility & energy: require ADX(14) >= 20 and M15 ATR >= 0.70%
+  requireCoreSetup: boolean; // Focus auto-entry on trend continuation (VWAP Pullback & Break & Retest)
+  maxSameDirection: number; // Portfolio beta correlation cap per direction (0 = unlimited, default 3)
 }
 
 export interface PaperOrder {
@@ -179,6 +181,8 @@ export interface BacktestConfig {
   excludeBtc?: boolean;
   requireH4Alignment?: boolean;
   requireTrendEnergy?: boolean;
+  requireCoreSetup?: boolean;
+  maxSameDirection?: number;
   days: 3 | 5 | 7;
   universeLimit: 8 | 12 | 16;
   minGrade: BacktestMinGrade; // 'A+' = A+ only; 'A' = A+ & A; 'B' = A+, A, B

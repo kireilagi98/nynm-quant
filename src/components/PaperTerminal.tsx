@@ -506,6 +506,8 @@ export function PaperTerminal({
       excludeBtc: account.config.excludeBtc,
       requireH4Alignment: account.config.requireH4Alignment,
       requireTrendEnergy: account.config.requireTrendEnergy,
+      requireCoreSetup: account.config.requireCoreSetup,
+      maxSameDirection: account.config.maxSameDirection,
       days: btDays,
       universeLimit: btUniverse,
       minGrade: btMinGrade,
@@ -954,7 +956,42 @@ export function PaperTerminal({
                       : 'border-white/10 bg-[#161C27] text-slate-400'
                   }`}
                 >
-                  {account.config.requireTrendEnergy ? '✓ ' : ''}Anti-Chop (ADX≥20 &amp; ATR≥0.4%)
+                  {account.config.requireTrendEnergy ? '✓ ' : ''}In-Play (ADX≥20 &amp; ATR≥0.7%)
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateConfig({ requireCoreSetup: !account.config.requireCoreSetup })
+                  }
+                  className={`cursor-pointer rounded-md border px-2 py-0.5 font-medium transition ${
+                    account.config.requireCoreSetup
+                      ? 'border-emerald-400/40 bg-emerald-400/15 text-emerald-200'
+                      : 'border-white/10 bg-[#161C27] text-slate-400'
+                  }`}
+                >
+                  {account.config.requireCoreSetup ? '✓ ' : ''}Pullback / Break Saja
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextCap =
+                      account.config.maxSameDirection === 3
+                        ? 2
+                        : account.config.maxSameDirection === 2
+                          ? 0
+                          : 3;
+                    onUpdateConfig({ maxSameDirection: nextCap });
+                  }}
+                  title="Batas posisi bersamaan dalam 1 arah (LONG atau SHORT) untuk mencegah risiko korelasi BTC"
+                  className={`cursor-pointer rounded-md border px-2 py-0.5 font-medium transition ${
+                    account.config.maxSameDirection > 0
+                      ? 'border-emerald-400/40 bg-emerald-400/15 text-emerald-200'
+                      : 'border-white/10 bg-[#161C27] text-slate-400'
+                  }`}
+                >
+                  {account.config.maxSameDirection > 0
+                    ? `✓ Maks ${account.config.maxSameDirection} Searah`
+                    : 'Searah: Bebas'}
                 </button>
               </div>
               <span className="text-slate-500">Berlaku di Auto A/A+ &amp; Backtest</span>

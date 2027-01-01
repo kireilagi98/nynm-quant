@@ -25,6 +25,7 @@ import {
   evaluatePendingOrderAgainstBar,
   evaluatePositionAgainstBar,
   passesAutoEntryFilter,
+  passesDirectionalExposureCap,
   placeLimitOrder,
 } from './paperEngine.js';
 import { analyzePair, buildBtcBenchmark } from '../server/engine/analyzer.js';
@@ -328,6 +329,8 @@ export async function runHistoricalBacktest(
     excludeBtc: config.excludeBtc ?? true,
     requireH4Alignment: config.requireH4Alignment ?? true,
     requireTrendEnergy: config.requireTrendEnergy ?? true,
+    requireCoreSetup: config.requireCoreSetup ?? true,
+    maxSameDirection: config.maxSameDirection ?? 3,
     autoTradeAAPlus: true,
     pendingTtlMinutes: config.pendingTtlBars * 15,
   });
@@ -511,6 +514,12 @@ export async function runHistoricalBacktest(
           if (account.openPositions.length + account.pendingOrders.length >= account.config.maxPositions) {
             break;
           }
+          if (
+            setup.tradePlan.direction !== 'NEUTRAL' &&
+            !passesDirectionalExposureCap(account, setup.tradePlan.direction)
+          ) {
+            continue;
+          }
           const placed = placeLimitOrder(account, setup, 'AUTO', barCloseTime, ttlMs);
           if (placed.order) {
             account = placed.account;
@@ -577,7 +586,11 @@ export async function runHistoricalBacktest(
   const activeFilterTags: string[] = [];
   if (account.config.excludeBtc) activeFilterTags.push('Altcoin-Only (BTC sebagai kompas)');
   if (account.config.requireH4Alignment) activeFilterTags.push('Full MTF H4=H1=M15');
-  if (account.config.requireTrendEnergy) activeFilterTags.push('Anti-Chop ADX≥20 & ATR≥0.40%');
+  if (account.config.requireTrendEnergy) activeFilterTags.push('In-Play ADX≥20 & ATR≥0.70%');
+  if (account.config.requireCoreSetup) activeFilterTags.push('Pullback / Break & Retest Saja');
+  if (account.config.maxSameDirection > 0) {
+    activeFilterTags.push(`Maks ${account.config.maxSameDirection} Searah (Anti-Korelasi)`);
+  }
 
   const notes: string[] = [
     `Filter Disiplin Auto-Entry aktif: ${activeFilterTags.length > 0 ? activeFilterTags.join(' · ') : 'Semua sinyal grade lolos tanpa filter tambahan'}.`,

@@ -364,7 +364,7 @@ describe('NYNM Paper Trading & Backtest Engine', () => {
     expect(tickFallback.account.openPositions[0].markPrice).toBe(99.9);
   });
 
-  it('enforces principled auto-entry filters (exclude BTC, H4 alignment, ADX>=20 & ATR>=0.40%)', () => {
+  it('enforces principled auto-entry filters (exclude BTC, H4 alignment, ADX>=20 & ATR>=0.70%, core setups, & directional cap)', () => {
     const cfg = createInitialPaperAccount().config;
     expect(passesAutoEntryFilter(makeMockPair(), cfg)).toBe(true);
     // Blocks BTCUSDT when excludeBtc=true
@@ -374,9 +374,16 @@ describe('NYNM Paper Trading & Backtest Engine', () => {
     ).toBe(true);
     // Blocks counter-H4
     expect(passesAutoEntryFilter(makeMockPair({ h4Bias: 'SHORT' }), cfg)).toBe(false);
-    // Blocks low ADX (< 20) and tight ATR (< 0.40%)
+    // Blocks low ADX (< 20) and dead-zone ATR (< 0.70%)
     expect(passesAutoEntryFilter(makeMockPair({ adxM15: 17 }), cfg)).toBe(false);
-    expect(passesAutoEntryFilter(makeMockPair({ m15AtrPct: 0.32 }), cfg)).toBe(false);
+    expect(passesAutoEntryFilter(makeMockPair({ m15AtrPct: 0.55 }), cfg)).toBe(false);
+    // Blocks SQUEEZE_EXPANSION / LIQUIDITY_SWEEP when requireCoreSetup=true
+    expect(
+      passesAutoEntryFilter(
+        makeMockPair({ tradePlan: { ...makeMockPair().tradePlan, archetype: 'SQUEEZE_EXPANSION' } }),
+        cfg,
+      ),
+    ).toBe(false);
 
     // Enforces A+ Only mode when autoMinGrade === 'A+'
     const aPlusAcc = createInitialPaperAccount({ autoMinGrade: 'A+' });
@@ -385,5 +392,65 @@ describe('NYNM Paper Trading & Backtest Engine', () => {
     const ticked = processLiveScanTick(aPlusAcc, [aOnlyPair, aPlusPair], 100_000);
     expect(ticked.account.pendingOrders.length).toBe(1);
     expect(ticked.account.pendingOrders[0].symbol).toBe('SOLUSDT');
+
+    // Enforces directional correlation cap even when maxPositions=10 (max 2 LONG + allows SHORT diversification)
+    const capAcc = createInitialPaperAccount({
+      initialBalance: 500,
+      leverage: 10,
+      maxPositions: 10,
+      maxSameDirection: 2,
+      riskPerTradeUsd: 5,
+    });
+    const threeLongsAndOneShort = [
+      makeMockPair({ symbol: 'SOLUSDT', baseAsset: 'SOL', direction: 'LONG' }),
+      makeMockPair({ symbol: 'ZECUSDT', baseAsset: 'ZEC', direction: 'LONG' }),
+      makeMockPair({ symbol: 'STRKUSDT', baseAsset: 'STRK', direction: 'LONG' }),
+      makeMockPair({
+        symbol: 'NEARUSDT',
+        baseAsset: 'NEAR',
+        direction: 'SHORT',
+        h4Bias: 'SHORT',
+        h1Bias: 'SHORT',
+        m15Bias: 'SHORT',
+        tradePlan: {
+          ...makeMockPair().tradePlan,
+          direction: 'SHORT',
+          entryIdeal: 100,
+          stopLoss: 101,
+          tp1: 98,
+          tp2: 97,
+        },
+      }),
+    ];
+    const capTick = processLiveScanTick(capAcc, threeLongsAndOneShort, 100_000);
+    // Only 2 LONGs + 1 SHORT = 3 orders (3rd correlated LONG blocked!)
+    expect(capTick.account.pendingOrders.length).toBe(3);
+    expect(capTick.account.pendingOrders.filter((o) => o.direction === 'LONG').length).toBe(2);
+    expect(capTick.account.pendingOrders.filter((o) => o.direction === 'SHORT').length).toBe(1);
+  });
+
+  it('triggers SL_HIT before LIQUIDATED on a flash wick when SL is closer to entry than Liq Price', () => {
+    // 20x leverage -> liqMove = 4.5% (liqPrice = 95.5), SL = 1% (stopLoss = 99.0), so liqBeforeSl === false!
+    const acc = createInitialPaperAccount({ initialBalance: 150, leverage: 20, riskPerTradeUsd: 5 });
+    const placed = placeLimitOrder(acc, makeMockPair(), 'MANUAL', 10_000);
+    const fill = evaluatePendingOrderAgainstBar(
+      placed.account.walletBalance,
+      placed.order!,
+      { open: 100.3, high: 100.4, low: 99.9, close: 100.1, time: 20_000 },
+      placed.account.config,
+    );
+    expect(fill.openedPosition!.liqBeforeSl).toBe(false);
+
+    // Flash candle opens at 100.1 and wicks down -6% to 94.0 (crossing BOTH SL 99 and Liq 95.5)
+    // On Binance, SL @ 99 triggers LONG before Liq @ 95.5!
+    const res = evaluatePositionAgainstBar(
+      fill.walletBalance,
+      fill.openedPosition!,
+      { open: 100.1, high: 100.1, low: 94.0, close: 94.5, time: 30_000 },
+      placed.account.config,
+      true,
+    );
+    expect(res.closedRecord!.reason).toBe('SL_HIT');
+    expect(Math.abs(res.closedRecord!.netPnlUsd)).toBeLessThan(6.5); // ~$5 SL loss, NOT full $25 liquidation!
   });
 });
