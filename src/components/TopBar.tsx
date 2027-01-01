@@ -120,6 +120,7 @@ export function TopBar({
                 onChange={(e) => onChangeUniverseLimit(Number(e.target.value))}
                 className="num cursor-pointer bg-transparent font-medium text-slate-100 focus:outline-none"
               >
+                <option value={16} className="bg-[#151B24]">16 Pair</option>
                 <option value={20} className="bg-[#151B24]">20 Pair</option>
                 <option value={30} className="bg-[#151B24]">30 Pair</option>
                 <option value={40} className="bg-[#151B24]">40 Pair</option>
@@ -235,6 +236,7 @@ export function TopBar({
                 onChange={(e) => onChangeUniverseLimit(Number(e.target.value))}
                 className="num mt-1 w-full rounded-md border border-white/10 bg-[#10151E] px-2 py-1.5 text-xs text-slate-100"
               >
+                <option value={16}>Top 16</option>
                 <option value={20}>Top 20</option>
                 <option value={30}>Top 30</option>
                 <option value={40}>Top 40</option>

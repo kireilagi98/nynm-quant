@@ -65,7 +65,15 @@ function readStoredPaperAccount(): PaperAccountState {
     if (!parsed || typeof parsed !== 'object' || typeof parsed.walletBalance !== 'number') {
       return createInitialPaperAccount();
     }
-    const config = sanitizePaperConfig(parsed.config);
+    const rawConfig = parsed.config ?? {};
+    const alreadyMigratedV2 = localStorage.getItem('nynm_paper_cfg_v2') === '1';
+    const migratedPatch = !alreadyMigratedV2
+      ? { maxPositions: 10, leverageMode: 'AUTO' as const }
+      : {};
+    if (!alreadyMigratedV2) {
+      localStorage.setItem('nynm_paper_cfg_v2', '1');
+    }
+    const config = sanitizePaperConfig({ ...rawConfig, ...migratedPatch });
     return {
       config,
       walletBalance: Number.isFinite(parsed.walletBalance) ? parsed.walletBalance : config.initialBalance,
@@ -111,7 +119,7 @@ export function App() {
   const [installGuideOpen, setInstallGuideOpen] = useState(false);
   const pwa = usePwa();
 
-  const [universeLimit, setUniverseLimit] = useState<number>(30);
+  const [universeLimit, setUniverseLimit] = useState<number>(16);
   const [minVolumeM, setMinVolumeM] = useState<number>(25);
   const [autoRefreshSec, setAutoRefreshSec] = useState<number>(120);
   const [nextRefreshIn, setNextRefreshIn] = useState<number | null>(null);

@@ -453,7 +453,7 @@ export function PaperTerminal({
 
   // Historical Backtest state
   const [btDays, setBtDays] = useState<3 | 5 | 7>(5);
-  const [btUniverse, setBtUniverse] = useState<8 | 12 | 16>(12);
+  const [btUniverse, setBtUniverse] = useState<8 | 12 | 16>(16);
   const [btMinGrade, setBtMinGrade] = useState<BacktestMinGrade>('A');
   const [btRunning, setBtRunning] = useState(false);
   const [btProgress, setBtProgress] = useState<BacktestProgress | null>(null);
@@ -498,6 +498,7 @@ export function PaperTerminal({
 
     const btConfig: BacktestConfig = {
       initialBalance: account.config.initialBalance,
+      leverageMode: account.config.leverageMode,
       leverage: account.config.leverage,
       maxPositions: account.config.maxPositions,
       riskPerTradeUsd: account.config.riskPerTradeUsd,
@@ -561,7 +562,7 @@ export function PaperTerminal({
     const parsed = Math.round(Number(levDraft));
     const clamped = Number.isFinite(parsed) && parsed >= 1 ? Math.min(125, parsed) : 10;
     setLevDraft(String(clamped));
-    onUpdateConfig({ leverage: clamped });
+    onUpdateConfig({ leverageMode: 'MANUAL', leverage: clamped });
   };
 
   const commitRiskDraft = () => {
@@ -609,7 +610,10 @@ export function PaperTerminal({
             </button>
 
             <span className="num rounded-md border border-white/[0.08] bg-[#11161F] px-2 py-0.5 text-[11px] text-slate-300">
-              Slot {metrics.usedSlots}/{metrics.maxSlots} · {account.config.leverage}x Iso
+              Slot {metrics.usedSlots}/{metrics.maxSlots} ·{' '}
+              {account.config.leverageMode === 'AUTO'
+                ? 'Auto Lev Iso'
+                : `${account.config.leverage}x Iso`}
             </span>
           </div>
 
@@ -793,13 +797,29 @@ export function PaperTerminal({
               <div>
                 <div className="flex items-center justify-between text-[10px]">
                   <label htmlFor="paper-lev" className="font-medium text-slate-400">
-                    Leverage Bebas (1–125x)
+                    Leverage (Auto / 1–125x)
                   </label>
-                  {account.config.leverage >= 35 && (
-                    <span className="text-amber-300">Rawan Liq &lt; SL</span>
+                  {account.config.leverageMode === 'AUTO' ? (
+                    <span className="text-emerald-300">Sesuai Size · Liq Aman</span>
+                  ) : (
+                    account.config.leverage >= 35 && (
+                      <span className="text-amber-300">Rawan Liq &lt; SL</span>
+                    )
                   )}
                 </div>
                 <div className="mt-1 flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => onUpdateConfig({ leverageMode: 'AUTO' })}
+                    title="Otomatis pilih leverage minimum yang pas dengan ukuran posisi & max slot, dengan harga likuidasi tetap aman di luar SL"
+                    className={`cursor-pointer rounded-md border px-2 py-1 text-[10px] font-semibold transition ${
+                      account.config.leverageMode === 'AUTO'
+                        ? 'border-emerald-400/45 bg-emerald-400/18 text-emerald-200'
+                        : 'border-white/10 bg-[#161C27] text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    Auto
+                  </button>
                   <input
                     id="paper-lev"
                     type="text"
@@ -807,18 +827,28 @@ export function PaperTerminal({
                     value={levDraft}
                     onChange={(e) => setLevDraft(e.target.value.replace(/[^0-9]/g, ''))}
                     onBlur={commitLevDraft}
-                    className="num w-16 shrink-0 rounded-lg border border-white/10 bg-[#0D1118] px-2 py-1.5 text-xs text-slate-100 focus:border-teal-400/50 focus:outline-none"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        commitLevDraft();
+                        e.currentTarget.blur();
+                      }
+                    }}
+                    className={`num w-12 shrink-0 rounded-lg border bg-[#0D1118] px-1.5 py-1 text-xs focus:border-teal-400/50 focus:outline-none ${
+                      account.config.leverageMode === 'MANUAL'
+                        ? 'border-teal-400/40 text-slate-100'
+                        : 'border-white/10 text-slate-500'
+                    }`}
                   />
-                  {[5, 10, 20, 50, 100].map((lv) => (
+                  {[10, 20, 50, 100].map((lv) => (
                     <button
                       key={lv}
                       type="button"
                       onClick={() => {
                         setLevDraft(String(lv));
-                        onUpdateConfig({ leverage: lv });
+                        onUpdateConfig({ leverageMode: 'MANUAL', leverage: lv });
                       }}
                       className={`num cursor-pointer rounded-md border px-1.5 py-1 text-[10px] ${
-                        account.config.leverage === lv
+                        account.config.leverageMode === 'MANUAL' && account.config.leverage === lv
                           ? 'border-teal-400/40 bg-teal-400/15 text-teal-200'
                           : 'border-white/10 bg-[#161C27] text-slate-400'
                       }`}
@@ -1554,8 +1584,11 @@ export function PaperTerminal({
                 </div>
 
                 <span className="num text-[11px] text-slate-400">
-                  Modal ${account.config.initialBalance} · {account.config.leverage}x · Risk $
-                  {account.config.riskPerTradeUsd} · Maks {account.config.maxPositions} Pos
+                  Modal ${account.config.initialBalance} ·{' '}
+                  {account.config.leverageMode === 'AUTO'
+                    ? 'Auto Lev'
+                    : `${account.config.leverage}x`}{' '}
+                  · Risk ${account.config.riskPerTradeUsd} · Maks {account.config.maxPositions} Pos
                 </span>
               </div>
 
@@ -1610,10 +1643,14 @@ export function PaperTerminal({
                 </p>
                 <p className="mx-auto mt-1 max-w-xl text-[11px] text-slate-500">
                   Klik <strong>Jalankan Backtest</strong> untuk memutar ulang candle M15/H1/H4 asli
-                  Binance Futures dengan modal <strong>${account.config.initialBalance}</strong>,
-                  leverage <strong>{account.config.leverage}x</strong>, maksimal{' '}
-                  <strong>{account.config.maxPositions} posisi</strong>, otomatis pasang Pending
-                  Limit Order + TP1 (50% &amp; BE) + TP2 + SL tanpa *future leakage*.
+                  Binance Futures dengan modal <strong>${account.config.initialBalance}</strong>,{' '}
+                  <strong>
+                    {account.config.leverageMode === 'AUTO'
+                      ? 'Auto Leverage (sesuai size)'
+                      : `leverage ${account.config.leverage}x`}
+                  </strong>
+                  , maksimal <strong>{account.config.maxPositions} posisi</strong>, otomatis pasang
+                  Pending Limit Order + TP1 (50% &amp; BE) + TP2 + SL tanpa *future leakage*.
                 </p>
               </div>
             )}

@@ -321,6 +321,7 @@ export async function runHistoricalBacktest(
 
   let account: PaperAccountState = createInitialPaperAccount({
     initialBalance: config.initialBalance,
+    leverageMode: config.leverageMode ?? 'AUTO',
     leverage: config.leverage,
     maxPositions: config.maxPositions,
     riskPerTradeUsd: config.riskPerTradeUsd,

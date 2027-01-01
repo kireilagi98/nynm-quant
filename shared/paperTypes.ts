@@ -4,6 +4,7 @@ export type PaperOrderSource = 'AUTO' | 'MANUAL';
 export type EntryExecutionKind = 'MAKER' | 'TAKER';
 export type AutoMinGrade = 'A+' | 'A';
 export type BacktestMinGrade = 'A+' | 'A' | 'B';
+export type LeverageMode = 'AUTO' | 'MANUAL';
 
 export type PaperCloseReason =
   | 'TP2_HIT'
@@ -16,8 +17,9 @@ export type PaperCloseReason =
 
 export interface PaperConfig {
   initialBalance: number; // default 150 USDT
-  leverage: number; // free 1..125x
-  maxPositions: number; // default 3 (open + pending combined)
+  leverageMode: LeverageMode; // 'AUTO' adjusts leverage per trade to fit size & maxPositions safely
+  leverage: number; // manual fallback 1..125x
+  maxPositions: number; // default 10 (open + pending combined)
   riskPerTradeUsd: number; // default 5 USDT (~3.33% of $150)
   autoTradeAAPlus: boolean; // auto place Pending Limit on eligible grade
   autoMinGrade: AutoMinGrade; // 'A+' = A+ only; 'A' = A+ & A
@@ -173,6 +175,7 @@ export interface LiveQuoteFallback {
 
 export interface BacktestConfig {
   initialBalance: number;
+  leverageMode?: LeverageMode;
   leverage: number;
   maxPositions: number;
   riskPerTradeUsd: number;

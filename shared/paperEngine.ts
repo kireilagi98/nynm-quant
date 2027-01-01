@@ -15,8 +15,9 @@ import type {
 
 export const DEFAULT_PAPER_CONFIG: PaperConfig = {
   initialBalance: 150,
+  leverageMode: 'AUTO',
   leverage: 10,
-  maxPositions: 3,
+  maxPositions: 10,
   riskPerTradeUsd: 5,
   autoTradeAAPlus: true,
   autoMinGrade: 'A',
@@ -94,8 +95,9 @@ export function sanitizePaperConfig(partial?: Partial<PaperConfig>): PaperConfig
   const base = { ...DEFAULT_PAPER_CONFIG, ...partial };
   return {
     initialBalance: clamp(Number(base.initialBalance) || 150, 10, 1_000_000),
+    leverageMode: base.leverageMode === 'MANUAL' ? 'MANUAL' : 'AUTO',
     leverage: clamp(Math.round(Number(base.leverage) || 10), 1, 125),
-    maxPositions: clamp(Math.round(Number(base.maxPositions) || 3), 1, 30),
+    maxPositions: clamp(Math.round(Number(base.maxPositions) || 10), 1, 30),
     riskPerTradeUsd: clamp(Number(base.riskPerTradeUsd) || 5, 0.5, 100_000),
     autoTradeAAPlus: Boolean(base.autoTradeAAPlus),
     autoMinGrade: base.autoMinGrade === 'A+' ? 'A+' : 'A',
@@ -248,18 +250,32 @@ export function computeOrderSizing(
   entryPrice: number,
   stopLoss: number,
   spreadBps = 2.0,
+  walletBalance = availableBalance,
 ): ComputedOrderSizing | null {
   if (entryPrice <= 0 || stopLoss <= 0 || availableBalance < 1) return null;
   if (direction === 'LONG' && stopLoss >= entryPrice) return null;
   if (direction === 'SHORT' && stopLoss <= entryPrice) return null;
 
-  const leverage = clamp(Math.round(config.leverage), 1, 125);
   const stopDistPct = Math.abs(entryPrice - stopLoss) / entryPrice;
   if (stopDistPct < 0.0005) return null;
 
   const slSlippage = estimateMarketSlippageFrac(spreadBps);
   const slCostFrac = stopDistPct + config.makerFeeRate + config.takerFeeRate + slSlippage;
   const desiredNotional = config.riskPerTradeUsd / slCostFrac;
+
+  let leverage = clamp(Math.round(config.leverage), 1, 125);
+  if (config.leverageMode === 'AUTO') {
+    // Choose minimum leverage needed so isolated margin fits wallet/maxPositions cleanly,
+    // while strictly capping leverage so Liq Price stays >= 1.35x stop distance (never Liq < SL).
+    const refWallet = Math.max(availableBalance, walletBalance, config.initialBalance * 0.25);
+    const slotBudget = Math.max(4, (refWallet * 0.85) / Math.max(1, config.maxPositions));
+    const neededLev = Math.ceil(desiredNotional / slotBudget);
+    const maxSafeLev = Math.max(
+      1,
+      Math.floor(1 / (stopDistPct * 1.35 + MAINT_MARGIN_RATE)),
+    );
+    leverage = clamp(Math.min(Math.max(2, neededLev), maxSafeLev), 1, 125);
+  }
 
   // Exact Binance Isolated Margin + 2x Taker fee buffer so even 125x NEVER produces negative availableBalance
   const marginAndFeeRate = 1 / leverage + 2 * config.takerFeeRate;
@@ -364,6 +380,7 @@ export function placeLimitOrder(
     tp.entryIdeal,
     tp.stopLoss,
     spreadBps,
+    account.walletBalance,
   );
   if (!sizing) {
     return {

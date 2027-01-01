@@ -110,23 +110,70 @@ function makeMockPair(overrides?: Partial<PairAnalysis>): PairAnalysis {
 }
 
 describe('NYNM Paper Trading & Backtest Engine', () => {
-  it('defaults to $150 balance, free leverage 1..125x, max 3 positions, and detects high-leverage Liq < SL', () => {
+  it('defaults to $150 balance, Auto-Leverage + free manual 1..125x, max 10 positions, and detects high-leverage Liq < SL', () => {
     const acc = createInitialPaperAccount();
     expect(acc.config.initialBalance).toBe(150);
-    expect(acc.config.maxPositions).toBe(3);
+    expect(acc.config.maxPositions).toBe(10);
+    expect(acc.config.leverageMode).toBe('AUTO');
 
-    // 10x leverage with 1% SL -> Liq move ~9.5% >> 1% SL (safe)
-    const safe10x = computeOrderSizing(acc.config, 150, 'LONG', 100, 99);
+    // Manual 10x leverage with 1% SL -> Liq move ~9.5% >> 1% SL (safe)
+    const safe10x = computeOrderSizing(
+      { ...acc.config, leverageMode: 'MANUAL', leverage: 10 },
+      150,
+      'LONG',
+      100,
+      99,
+    );
     expect(safe10x).not.toBeNull();
     expect(safe10x!.liqBeforeSl).toBe(false);
     expect(safe10x!.marginUsd).toBeLessThan(150);
 
-    // 100x leverage with 1% SL -> Liq move ~0.5% < 1% SL (honest Liq-before-SL flag!)
-    const risky100x = computeOrderSizing({ ...acc.config, leverage: 100 }, 150, 'LONG', 100, 99);
+    // Manual 100x leverage with 1% SL -> Liq move ~0.5% < 1% SL (honest Liq-before-SL flag!)
+    const risky100x = computeOrderSizing(
+      { ...acc.config, leverageMode: 'MANUAL', leverage: 100 },
+      150,
+      'LONG',
+      100,
+      99,
+    );
     expect(risky100x).not.toBeNull();
     expect(risky100x!.leverage).toBe(100);
     expect(risky100x!.liqBeforeSl).toBe(true);
     expect(risky100x!.liqPrice).toBeGreaterThan(99);
+  });
+
+  it('auto-adjusts leverage per trade to fit 10 simultaneous positions in $150 with Liq safely beyond SL', () => {
+    let acc = createInitialPaperAccount({
+      initialBalance: 150,
+      leverageMode: 'AUTO',
+      maxPositions: 10,
+      maxSameDirection: 0,
+      riskPerTradeUsd: 5,
+    });
+
+    // Tight 0.8% stop -> picks higher safe leverage (~44x) with liqBeforeSl=false
+    const tight = computeOrderSizing(acc.config, 150, 'LONG', 100, 99.2, 2.0, 150);
+    expect(tight).not.toBeNull();
+    expect(tight!.leverage).toBeGreaterThan(20);
+    expect(tight!.liqBeforeSl).toBe(false);
+    expect(tight!.marginUsd).toBeLessThanOrEqual(14);
+
+    // Wide 2.5% stop -> picks lower safe leverage (~15x) with liqBeforeSl=false
+    const wide = computeOrderSizing(acc.config, 150, 'LONG', 100, 97.5, 2.0, 150);
+    expect(wide).not.toBeNull();
+    expect(wide!.leverage).toBeLessThan(tight!.leverage);
+    expect(wide!.liqBeforeSl).toBe(false);
+
+    // All 10 simultaneous positions fit comfortably inside $150 wallet!
+    for (let i = 0; i < 10; i++) {
+      const p = makeMockPair({ symbol: `COIN${i}USDT`, baseAsset: `COIN${i}` });
+      const res = placeLimitOrder(acc, p, 'AUTO', 10_000 + i);
+      expect(res.order).not.toBeNull();
+      expect(res.order!.liqBeforeSl).toBe(false);
+      acc = res.account;
+    }
+    expect(acc.pendingOrders.length).toBe(10);
+    expect(computeAccountMetrics(acc).availableBalance).toBeGreaterThan(0);
   });
 
   it('enforces max 3 combined slots (open + pending) and 1 order per symbol on auto A/A+ ticks', () => {
@@ -196,7 +243,12 @@ describe('NYNM Paper Trading & Backtest Engine', () => {
   });
 
   it('honestly liquidates high-leverage position if Liq Price hits before SL & conserves wallet', () => {
-    const start = createInitialPaperAccount({ initialBalance: 150, leverage: 100, riskPerTradeUsd: 5 });
+    const start = createInitialPaperAccount({
+      initialBalance: 150,
+      leverageMode: 'MANUAL',
+      leverage: 100,
+      riskPerTradeUsd: 5,
+    });
     const placed = placeLimitOrder(start, makeMockPair(), 'MANUAL', 10_000);
     const fill = evaluatePendingOrderAgainstBar(
       placed.account.walletBalance,
@@ -330,7 +382,12 @@ describe('NYNM Paper Trading & Backtest Engine', () => {
 
   it('prevents 125x negative available margin, pre-order phantom wick fills, and zombie dropped symbols', () => {
     // 1. 125x max sizing keeps availableBalance >= 0 even after Taker fee
-    const acc125 = createInitialPaperAccount({ initialBalance: 150, leverage: 125, riskPerTradeUsd: 1000 });
+    const acc125 = createInitialPaperAccount({
+      initialBalance: 150,
+      leverageMode: 'MANUAL',
+      leverage: 125,
+      riskPerTradeUsd: 1000,
+    });
     const sizing125 = computeOrderSizing(acc125.config, 150, 'LONG', 100, 99, 2.0);
     expect(sizing125).not.toBeNull();
     const worstCost = sizing125!.marginUsd + sizing125!.notionalUsd * (2 * acc125.config.takerFeeRate);
@@ -431,7 +488,12 @@ describe('NYNM Paper Trading & Backtest Engine', () => {
 
   it('triggers SL_HIT before LIQUIDATED on a flash wick when SL is closer to entry than Liq Price', () => {
     // 20x leverage -> liqMove = 4.5% (liqPrice = 95.5), SL = 1% (stopLoss = 99.0), so liqBeforeSl === false!
-    const acc = createInitialPaperAccount({ initialBalance: 150, leverage: 20, riskPerTradeUsd: 5 });
+    const acc = createInitialPaperAccount({
+      initialBalance: 150,
+      leverageMode: 'MANUAL',
+      leverage: 20,
+      riskPerTradeUsd: 5,
+    });
     const placed = placeLimitOrder(acc, makeMockPair(), 'MANUAL', 10_000);
     const fill = evaluatePendingOrderAgainstBar(
       placed.account.walletBalance,
