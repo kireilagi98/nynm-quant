@@ -525,18 +525,28 @@ describe('NYNM Paper Trading & Backtest Engine', () => {
       riskPerTradeUsd: 5,
     });
 
-    // Non-Prime (Grade B) without active position returns null (no table clutter)
+    // Non-Prime (Grade B) without active position returns null for compact table,
+    // but returns structured checklist when includeAllGrades=true (for AnalystDrawer)
     expect(getAutoEntryStatus(makeMockPair({ grade: 'B' }), acc, 100_000)).toBeNull();
+    const bDetailed = getAutoEntryStatus(makeMockPair({ grade: 'B' }), acc, 100_000, true);
+    expect(bDetailed?.kind).toBe('SKIP');
+    expect(bDetailed?.checks.find((c) => c.id === 'GRADE')?.passed).toBe(false);
 
-    // Prime eligible pair -> AUTO ✓
+    // Prime eligible pair -> AUTO ✓ with all checks passed
     const eligible = getAutoEntryStatus(makeMockPair(), acc, 100_000);
     expect(eligible?.kind).toBe('ELIGIBLE');
     expect(eligible?.label).toBe('AUTO ✓');
+    expect(eligible?.passedCount).toBe(eligible?.totalChecks);
+    expect(eligible?.failedMetrics).toEqual({ h4: false, setup: false, adx: false, atr: false });
 
-    // Low ATR (<0.70%) -> SKIP ATR<0.7%
+    // Low ATR (<0.70%) -> SKIP ATR<0.7% with failedMetrics.atr === true
     const lowAtr = getAutoEntryStatus(makeMockPair({ m15AtrPct: 0.46 }), acc, 100_000);
     expect(lowAtr?.kind).toBe('SKIP');
     expect(lowAtr?.label).toBe('ATR<0.7%');
+    expect(lowAtr?.failedMetrics.atr).toBe(true);
+    expect(lowAtr?.failedMetrics.adx).toBe(false);
+    expect(lowAtr?.checks.find((c) => c.id === 'ATR')?.passed).toBe(false);
+    expect(lowAtr?.checks.find((c) => c.id === 'ADX')?.passed).toBe(true);
 
     // Multiple failed filters (Liq Sweep + ADX<20) -> compact label with +1 and full detail
     const multiSkip = getAutoEntryStatus(

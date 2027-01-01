@@ -380,37 +380,66 @@ export function AnalystDrawer({
         {/* TAB 1: MECHANICAL TRADE PLAN + POSITION SIZING + CHECKLIST */}
         {tab === 'PLAN' && (
           <div className="space-y-3">
-            {/* Live Auto-Entry Paper Trading Status Banner (shows exact reason if skipped/waiting) */}
+            {/* Live Auto-Entry Paper Trading Checklist Card (instant green ✓ vs amber/rose ✗ breakdown) */}
             {autoEntryStatus && (
               <div
-                className={`flex items-start gap-2 rounded-xl border px-3 py-2 text-[11px] leading-relaxed ${
+                className={`space-y-2 rounded-xl border px-3 py-2.5 text-[11px] ${
                   autoEntryStatus.kind === 'OPEN'
-                    ? 'border-emerald-400/30 bg-emerald-400/[0.08] text-emerald-100'
+                    ? 'border-emerald-400/30 bg-emerald-400/[0.07]'
                     : autoEntryStatus.kind === 'PENDING'
-                      ? 'border-sky-400/30 bg-sky-400/[0.08] text-sky-100'
+                      ? 'border-sky-400/30 bg-sky-400/[0.07]'
                       : autoEntryStatus.kind === 'ELIGIBLE'
-                        ? 'border-teal-400/30 bg-teal-400/[0.08] text-teal-100'
+                        ? 'border-teal-400/35 bg-teal-400/[0.08]'
                         : autoEntryStatus.kind === 'WAIT'
-                          ? 'border-amber-400/30 bg-amber-400/[0.08] text-amber-100'
-                          : 'border-white/[0.08] bg-[#121720] text-slate-300'
+                          ? 'border-amber-400/30 bg-amber-400/[0.07]'
+                          : 'border-amber-400/20 bg-[#121720]'
                 }`}
               >
-                <span
-                  className={`num mt-0.5 shrink-0 rounded border px-1.5 py-0 text-[10px] font-semibold ${
-                    autoEntryStatus.kind === 'OPEN'
-                      ? 'border-emerald-400/40 bg-emerald-400/15 text-emerald-200'
-                      : autoEntryStatus.kind === 'PENDING'
-                        ? 'border-sky-400/40 bg-sky-400/15 text-sky-200'
-                        : autoEntryStatus.kind === 'ELIGIBLE'
-                          ? 'border-teal-400/40 bg-teal-400/15 text-teal-200'
-                          : autoEntryStatus.kind === 'WAIT'
-                            ? 'border-amber-400/35 bg-amber-400/15 text-amber-200'
-                            : 'border-white/10 bg-white/[0.05] text-slate-300'
-                  }`}
-                >
-                  {autoEntryStatus.kind === 'SKIP' ? `⊘ ${autoEntryStatus.label}` : autoEntryStatus.label}
-                </span>
-                <span className="text-[11px] opacity-90">{autoEntryStatus.detail}</span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                      Syarat Auto-Entry
+                    </span>
+                    <span className="num text-[10px] text-slate-400">
+                      ({autoEntryStatus.passedCount}/{autoEntryStatus.totalChecks})
+                    </span>
+                  </div>
+                  <span
+                    className={`num inline-flex items-center rounded border px-1.5 py-0 text-[10px] font-semibold ${
+                      autoEntryStatus.kind === 'OPEN'
+                        ? 'border-emerald-400/40 bg-emerald-400/15 text-emerald-200'
+                        : autoEntryStatus.kind === 'PENDING'
+                          ? 'border-sky-400/40 bg-sky-400/15 text-sky-200'
+                          : autoEntryStatus.kind === 'ELIGIBLE'
+                            ? 'border-teal-400/40 bg-teal-400/15 text-teal-200'
+                            : 'border-amber-400/35 bg-amber-400/12 text-amber-200'
+                    }`}
+                  >
+                    {autoEntryStatus.kind === 'SKIP'
+                      ? `⊘ ${autoEntryStatus.label}`
+                      : autoEntryStatus.label}
+                  </span>
+                </div>
+
+                {autoEntryStatus.checks.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {autoEntryStatus.checks.map((chk) => (
+                      <span
+                        key={chk.id}
+                        className={`num inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${
+                          chk.passed
+                            ? 'border-emerald-400/25 bg-emerald-400/[0.08] text-emerald-200'
+                            : 'border-amber-400/35 bg-amber-400/[0.12] text-amber-200'
+                        }`}
+                      >
+                        <span>{chk.passed ? '✓' : '✗'}</span>
+                        <span>{chk.label}</span>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                <p className="text-[11px] leading-snug text-slate-400">{autoEntryStatus.detail}</p>
               </div>
             )}
 

@@ -417,7 +417,7 @@ export function App() {
   );
 
   const selectedAutoEntryStatus = useMemo(
-    () => (selectedPair ? getAutoEntryStatus(selectedPair, paperAccount) : null),
+    () => (selectedPair ? getAutoEntryStatus(selectedPair, paperAccount, Date.now(), true) : null),
     [selectedPair, paperAccount],
   );
 

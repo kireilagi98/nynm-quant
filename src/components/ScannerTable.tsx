@@ -21,7 +21,7 @@ import {
   gradeBadgeClass,
 } from '../utils/format';
 
-type GradeFilter = 'ALL' | 'PRIME' | 'ACTIONABLE';
+type GradeFilter = 'ALL' | 'AUTO' | 'PRIME' | 'ACTIONABLE';
 type DirFilter = 'ALL' | 'LONG' | 'SHORT';
 type SortKey = 'SCORE' | 'NET_RR' | 'RVOL' | 'OI_1H' | 'SPREAD' | 'ATR';
 
@@ -54,7 +54,7 @@ function autoEntryBadgeClass(kind: AutoEntryStatus['kind']): string {
     case 'WAIT':
       return 'border-amber-400/35 bg-amber-400/12 text-amber-200';
     case 'SKIP':
-      return 'border-white/10 bg-white/[0.04] text-slate-400';
+      return 'border-amber-400/30 bg-amber-400/[0.10] text-amber-200';
   }
 }
 
@@ -116,6 +116,7 @@ export function ScannerTable({
   const [gradeFilter, setGradeFilter] = useState<GradeFilter>(() => {
     if (typeof window === 'undefined') return 'ALL';
     const g = new URLSearchParams(window.location.search).get('grade')?.toUpperCase();
+    if (g === 'AUTO') return 'AUTO';
     if (g === 'PRIME') return 'PRIME';
     if (g === 'ACTIONABLE') return 'ACTIONABLE';
     return 'ALL';
@@ -126,10 +127,36 @@ export function ScannerTable({
   const tableScrollRef = useRef<HTMLDivElement | null>(null);
   const rowRefs = useRef<Record<string, HTMLTableRowElement | null>>({});
 
+  const autoStatusMap = useMemo(() => {
+    const map = new Map<string, AutoEntryStatus | null>();
+    if (!paperAccount) return map;
+    const now = Date.now();
+    for (const p of pairs) {
+      map.set(p.symbol, getAutoEntryStatus(p, paperAccount, now));
+    }
+    return map;
+  }, [pairs, paperAccount]);
+
+  const autoReadyCount = useMemo(() => {
+    let count = 0;
+    for (const st of autoStatusMap.values()) {
+      if (st && (st.kind === 'OPEN' || st.kind === 'PENDING' || st.kind === 'ELIGIBLE')) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [autoStatusMap]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toUpperCase();
     const list = pairs.filter((p) => {
       if (q && !p.symbol.includes(q) && !p.baseAsset.includes(q)) return false;
+      if (gradeFilter === 'AUTO') {
+        const st = autoStatusMap.get(p.symbol);
+        if (!st || (st.kind !== 'OPEN' && st.kind !== 'PENDING' && st.kind !== 'ELIGIBLE')) {
+          return false;
+        }
+      }
       if (gradeFilter === 'PRIME' && !p.isPrime) return false;
       if (gradeFilter === 'ACTIONABLE' && !(p.grade === 'A+' || p.grade === 'A' || p.grade === 'B')) {
         return false;
@@ -164,7 +191,7 @@ export function ScannerTable({
       }
     });
     return sorted;
-  }, [pairs, gradeFilter, dirFilter, search, sortKey]);
+  }, [pairs, gradeFilter, dirFilter, search, sortKey, autoStatusMap]);
 
   useEffect(() => {
     onVisibleSymbolsChange?.(filtered.map((p) => p.symbol));
@@ -207,6 +234,7 @@ export function ScannerTable({
           {(
             [
               ['ALL', `Semua (${pairs.length})`],
+              ...(paperAccount ? ([['AUTO', `Siap Auto (${autoReadyCount})`]] as const) : []),
               ['PRIME', `Prime (${pairs.filter((p) => p.isPrime).length})`],
               [
                 'ACTIONABLE',
@@ -218,12 +246,23 @@ export function ScannerTable({
               key={id}
               type="button"
               onClick={() => setGradeFilter(id)}
-              className={`shrink-0 cursor-pointer rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+              className={`inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
                 gradeFilter === id
-                  ? 'border-teal-400/40 bg-teal-400/15 text-teal-200'
-                  : 'border-white/[0.07] bg-[#121720] text-slate-400 hover:border-white/15 hover:text-slate-200'
+                  ? id === 'AUTO'
+                    ? 'border-emerald-400/45 bg-emerald-400/16 text-emerald-200'
+                    : 'border-teal-400/40 bg-teal-400/15 text-teal-200'
+                  : id === 'AUTO' && autoReadyCount > 0
+                    ? 'border-emerald-400/25 bg-emerald-400/[0.06] text-emerald-300 hover:border-emerald-400/40'
+                    : 'border-white/[0.07] bg-[#121720] text-slate-400 hover:border-white/15 hover:text-slate-200'
               }`}
             >
+              {id === 'AUTO' && (
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    autoReadyCount > 0 ? 'bg-emerald-400' : 'bg-slate-500'
+                  }`}
+                />
+              )}
               {label}
             </button>
           ))}
@@ -295,10 +334,14 @@ export function ScannerTable({
         ) : filtered.length === 0 ? (
           <div className="px-4 py-10 text-center">
             <p className="text-sm font-medium text-slate-300">
-              Tidak ada pair yang cocok dengan filter.
+              {gradeFilter === 'AUTO'
+                ? 'Belum ada pair yang lolos semua syarat Auto-Entry saat ini.'
+                : 'Tidak ada pair yang cocok dengan filter.'}
             </p>
             <p className="mt-1 text-xs text-slate-500">
-              Disiplin quant ketat: tidak setiap jam ada setup Grade A+/A.
+              {gradeFilter === 'AUTO'
+                ? 'Buka tab Semua / Prime untuk melihat angka kuning (misal ATR < 0.7% atau ADX < 20) yang masih tertahan.'
+                : 'Disiplin quant ketat: tidak setiap jam ada setup Grade A+/A.'}
             </p>
             <button
               type="button"
@@ -313,7 +356,11 @@ export function ScannerTable({
             const isSelected = pair.symbol === selectedSymbol;
             const oiInfo = shortOI(pair.oiRegime);
             const failCount = pair.gates.filter((g) => g.status === 'FAIL').length;
-            const autoStatus = paperAccount ? getAutoEntryStatus(pair, paperAccount) : null;
+            const autoStatus = autoStatusMap.get(pair.symbol) ?? null;
+            const isAutoReady =
+              autoStatus?.kind === 'OPEN' ||
+              autoStatus?.kind === 'PENDING' ||
+              autoStatus?.kind === 'ELIGIBLE';
 
             return (
               <button
@@ -323,7 +370,9 @@ export function ScannerTable({
                 className={`w-full cursor-pointer rounded-xl border p-3 text-left transition active:scale-[0.99] ${
                   isSelected
                     ? 'border-teal-400/40 bg-teal-400/[0.08]'
-                    : 'border-white/[0.06] bg-[#121720] hover:border-white/[0.12]'
+                    : isAutoReady
+                      ? 'border-emerald-400/30 bg-emerald-400/[0.04]'
+                      : 'border-white/[0.06] bg-[#121720] hover:border-white/[0.12]'
                 }`}
               >
                 {/* Card Row 1: Symbol + Grade + Direction */}
@@ -428,8 +477,27 @@ export function ScannerTable({
                       {pair.cvdSlopeNormalized.toFixed(1)}σ
                     </span>
                     <span className={oiInfo.cls}>{oiInfo.label}</span>
-                    <span className="num">
-                      ATR {pair.m15AtrPct.toFixed(2)}% · {pair.spreadBps.toFixed(1)}b
+                    <span
+                      className={`num ${
+                        autoStatus?.failedMetrics.atr
+                          ? 'font-semibold text-amber-300'
+                          : autoStatus && pair.m15AtrPct >= 0.7
+                            ? 'text-emerald-300'
+                            : ''
+                      }`}
+                    >
+                      ATR {pair.m15AtrPct.toFixed(2)}%
+                    </span>
+                    <span
+                      className={`num ${
+                        autoStatus?.failedMetrics.adx
+                          ? 'font-semibold text-amber-300'
+                          : autoStatus && pair.adxM15 >= 20
+                            ? 'text-emerald-300'
+                            : ''
+                      }`}
+                    >
+                      ADX {pair.adxM15.toFixed(0)}
                     </span>
                   </div>
 
@@ -497,10 +565,14 @@ export function ScannerTable({
               <tr>
                 <td colSpan={8} className="px-4 py-12 text-center">
                   <p className="text-sm font-medium text-slate-300">
-                    Tidak ada pair yang cocok dengan filter saat ini.
+                    {gradeFilter === 'AUTO'
+                      ? 'Belum ada pair yang lolos semua syarat Auto-Entry saat ini.'
+                      : 'Tidak ada pair yang cocok dengan filter saat ini.'}
                   </p>
                   <p className="mt-1 text-xs text-slate-500">
-                    Disiplin quant ketat: tidak setiap jam pasar memiliki setup Grade A+/A.
+                    {gradeFilter === 'AUTO'
+                      ? 'Buka tab Semua atau Prime untuk melihat syarat warna amber (misal ATR < 0.7% atau ADX < 20) yang masih tertahan.'
+                      : 'Disiplin quant ketat: tidak setiap jam pasar memiliki setup Grade A+/A.'}
                   </p>
                   <button
                     type="button"
@@ -516,7 +588,11 @@ export function ScannerTable({
                 const isSelected = pair.symbol === selectedSymbol;
                 const oiInfo = shortOI(pair.oiRegime);
                 const failCount = pair.gates.filter((g) => g.status === 'FAIL').length;
-                const autoStatus = paperAccount ? getAutoEntryStatus(pair, paperAccount) : null;
+                const autoStatus = autoStatusMap.get(pair.symbol) ?? null;
+                const isAutoReady =
+                  autoStatus?.kind === 'OPEN' ||
+                  autoStatus?.kind === 'PENDING' ||
+                  autoStatus?.kind === 'ELIGIBLE';
 
                 return (
                   <tr
@@ -528,8 +604,10 @@ export function ScannerTable({
                     className={`cursor-pointer transition-colors ${
                       isSelected
                         ? 'bg-teal-400/[0.09] ring-1 ring-inset ring-teal-300/30'
-                        : 'hover:bg-white/[0.025]'
-                    }`}
+                        : isAutoReady
+                          ? 'bg-emerald-400/[0.035] hover:bg-emerald-400/[0.065]'
+                          : 'hover:bg-white/[0.025]'
+                    } ${isAutoReady ? 'border-l-2 border-l-emerald-400' : ''}`}
                   >
                     {/* Pair & Price */}
                     <td className="py-2.5 pr-1 pl-2">
@@ -617,7 +695,18 @@ export function ScannerTable({
                           {pair.direction === 'SHORT' && <ArrowDown size={10} weight="bold" />}
                           {pair.direction === 'NEUTRAL' ? 'WAIT' : pair.direction}
                         </span>
-                        <span className="text-[10px] whitespace-nowrap text-slate-300">
+                        <span
+                          title={
+                            autoStatus?.failedMetrics.setup
+                              ? 'Setup ini dilewati filter Auto-Entry (hanya VWAP Pullback & Break & Retest)'
+                              : undefined
+                          }
+                          className={`text-[10px] whitespace-nowrap ${
+                            autoStatus?.failedMetrics.setup
+                              ? 'font-medium text-amber-300'
+                              : 'text-slate-300'
+                          }`}
+                        >
                           {shortArchetype(pair.tradePlan.archetype)}
                         </span>
                         {pair.tradePlan.provenance.freshness !== 'NONE' && (
@@ -647,7 +736,24 @@ export function ScannerTable({
                       </div>
                       <div className="mt-1 flex items-center gap-1 text-[10px] text-slate-400">
                         <span className="num whitespace-nowrap">ER {pair.kaufmanER.toFixed(2)}</span>
-                        <span className="num whitespace-nowrap">ADX {pair.adxM15.toFixed(0)}</span>
+                        <span
+                          title={
+                            autoStatus?.failedMetrics.adx
+                              ? `ADX M15 ${pair.adxM15.toFixed(1)} di bawah syarat Auto-Entry (≥ 20)`
+                              : autoStatus
+                                ? `ADX M15 ${pair.adxM15.toFixed(1)} memenuhi syarat Auto-Entry (≥ 20)`
+                                : undefined
+                          }
+                          className={`num whitespace-nowrap ${
+                            autoStatus?.failedMetrics.adx
+                              ? 'font-semibold text-amber-300'
+                              : autoStatus && pair.adxM15 >= 20
+                                ? 'text-emerald-300/90'
+                                : ''
+                          }`}
+                        >
+                          ADX {pair.adxM15.toFixed(0)}
+                        </span>
                       </div>
                     </td>
 
@@ -687,7 +793,22 @@ export function ScannerTable({
 
                     {/* Volatility & Spread */}
                     <td className="px-1 py-2.5 whitespace-nowrap">
-                      <div className="num text-[11px] text-slate-200">
+                      <div
+                        title={
+                          autoStatus?.failedMetrics.atr
+                            ? `ATR M15 ${pair.m15AtrPct.toFixed(2)}% di bawah syarat Auto-Entry (≥ 0.70%)`
+                            : autoStatus
+                              ? `ATR M15 ${pair.m15AtrPct.toFixed(2)}% memenuhi syarat Auto-Entry (≥ 0.70%)`
+                              : undefined
+                        }
+                        className={`num text-[11px] ${
+                          autoStatus?.failedMetrics.atr
+                            ? 'font-semibold text-amber-300'
+                            : autoStatus && pair.m15AtrPct >= 0.7
+                              ? 'font-medium text-emerald-300'
+                              : 'text-slate-200'
+                        }`}
+                      >
                         ATR {pair.m15AtrPct.toFixed(2)}%
                       </div>
                       <div className="mt-0.5 flex items-center gap-1 text-[10px] text-slate-400">

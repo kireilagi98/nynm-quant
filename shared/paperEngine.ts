@@ -147,10 +147,25 @@ export function passesAutoEntryFilter(pair: PairAnalysis, config: PaperConfig): 
   return true;
 }
 
+export interface AutoEntryCheck {
+  id: 'GRADE' | 'AUTO' | 'BTC' | 'H4' | 'SETUP' | 'ADX' | 'ATR' | 'SLOT' | 'DIR_CAP' | 'COOLDOWN' | 'MARGIN';
+  label: string;
+  passed: boolean;
+}
+
 export interface AutoEntryStatus {
   kind: 'OPEN' | 'PENDING' | 'ELIGIBLE' | 'WAIT' | 'SKIP';
   label: string;
   detail: string;
+  passedCount: number;
+  totalChecks: number;
+  checks: AutoEntryCheck[];
+  failedMetrics: {
+    h4: boolean;
+    setup: boolean;
+    adx: boolean;
+    atr: boolean;
+  };
 }
 
 function shortSetupLabel(archetype: PairAnalysis['tradePlan']['archetype']): string {
@@ -171,56 +186,162 @@ function shortSetupLabel(archetype: PairAnalysis['tradePlan']['archetype']): str
 }
 
 /**
- * Single-source-of-truth status explaining why a pair IS or IS NOT auto-ordered
- * by Live Paper Trading (matches processLiveScanTick & passesAutoEntryFilter 1:1).
- * Returns null for non-A/A+ pairs that have no active position or pending order.
+ * Single-source-of-truth status & per-rule checklist explaining why a pair IS or IS NOT
+ * auto-ordered by Live Paper Trading (matches processLiveScanTick & passesAutoEntryFilter 1:1).
+ * Returns null for non-A/A+ pairs unless includeAllGrades is true or pair is already OPEN/PENDING.
  */
 export function getAutoEntryStatus(
   pair: PairAnalysis,
   account: PaperAccountState,
   now = Date.now(),
+  includeAllGrades = false,
 ): AutoEntryStatus | null {
-  if (account.openPositions.some((p) => p.symbol === pair.symbol)) {
+  const cfg = account.config;
+  const dir = pair.tradePlan.direction;
+  const archetype = pair.tradePlan.archetype;
+  const isOpen = account.openPositions.some((p) => p.symbol === pair.symbol);
+  const isPending = account.pendingOrders.some((o) => o.symbol === pair.symbol);
+
+  if (!includeAllGrades && !isOpen && !isPending && pair.grade !== 'A+' && pair.grade !== 'A') {
+    return null;
+  }
+
+  // Build transparent per-rule checklist reflecting the currently active Paper Desk config
+  const checks: AutoEntryCheck[] = [];
+  const gradePass =
+    cfg.autoMinGrade === 'A+'
+      ? pair.grade === 'A+'
+      : pair.grade === 'A+' || pair.grade === 'A';
+  checks.push({
+    id: 'GRADE',
+    label: gradePass
+      ? `Grade ${pair.grade}`
+      : `Grade ${pair.grade} (wajib ${cfg.autoMinGrade === 'A+' ? 'A+' : 'A/A+'})`,
+    passed: gradePass,
+  });
+
+  if (!cfg.autoTradeAAPlus) {
+    checks.push({ id: 'AUTO', label: 'Auto A/A+ OFF', passed: false });
+  }
+
+  if (cfg.excludeBtc) {
+    const btcPass = pair.symbol !== 'BTCUSDT';
+    checks.push({
+      id: 'BTC',
+      label: btcPass ? 'Bukan BTC' : 'BTC (Kompas)',
+      passed: btcPass,
+    });
+  }
+
+  const hasDir = dir !== 'NEUTRAL' && archetype !== 'NO_SETUP';
+  let failedH4 = false;
+  let failedSetup = false;
+  let failedAdx = false;
+  let failedAtr = false;
+
+  if (cfg.requireH4Alignment) {
+    const h4Pass = hasDir && pair.h4Bias === dir;
+    failedH4 = !h4Pass;
+    checks.push({
+      id: 'H4',
+      label: h4Pass ? `H4 ${pair.h4Bias}` : `H4 ${pair.h4Bias} (≠ ${hasDir ? dir : 'WAIT'})`,
+      passed: h4Pass,
+    });
+  }
+
+  if (cfg.requireCoreSetup) {
+    const setupPass = archetype === 'VWAP_PULLBACK' || archetype === 'HTF_BREAK_RETEST';
+    failedSetup = !setupPass;
+    checks.push({
+      id: 'SETUP',
+      label: setupPass ? shortSetupLabel(archetype) : `${shortSetupLabel(archetype)} (bukan Pullback/Break)`,
+      passed: setupPass,
+    });
+  }
+
+  if (cfg.requireTrendEnergy) {
+    const adxPass = pair.adxM15 >= 20;
+    const atrPass = pair.m15AtrPct >= 0.7;
+    failedAdx = !adxPass;
+    failedAtr = !atrPass;
+    checks.push({
+      id: 'ADX',
+      label: adxPass ? `ADX ${pair.adxM15.toFixed(0)} (≥20)` : `ADX ${pair.adxM15.toFixed(0)} (<20)`,
+      passed: adxPass,
+    });
+    checks.push({
+      id: 'ATR',
+      label: atrPass
+        ? `ATR ${pair.m15AtrPct.toFixed(2)}% (≥0.7%)`
+        : `ATR ${pair.m15AtrPct.toFixed(2)}% (<0.7%)`,
+      passed: atrPass,
+    });
+  }
+
+  const passedCount = checks.filter((c) => c.passed).length;
+  const totalChecks = checks.length;
+  const failedMetrics = {
+    h4: failedH4,
+    setup: failedSetup,
+    adx: failedAdx,
+    atr: failedAtr,
+  };
+
+  if (isOpen) {
     return {
       kind: 'OPEN',
       label: 'AKTIF',
       detail: 'Posisi sedang aktif berjalan di Paper Trading Desk.',
+      passedCount,
+      totalChecks,
+      checks,
+      failedMetrics: { h4: false, setup: false, adx: false, atr: false },
     };
   }
-  if (account.pendingOrders.some((o) => o.symbol === pair.symbol)) {
+  if (isPending) {
     return {
       kind: 'PENDING',
       label: 'PENDING',
       detail: 'Pending Limit Order sedang antre di Paper Trading Desk.',
+      passedCount,
+      totalChecks,
+      checks,
+      failedMetrics: { h4: false, setup: false, adx: false, atr: false },
     };
   }
 
-  // Only show Auto-Entry eligibility/skip indicator for Prime (A+ / A) signals
-  if (pair.grade !== 'A+' && pair.grade !== 'A') return null;
-
-  const cfg = account.config;
   if (!cfg.autoTradeAAPlus) {
     return {
       kind: 'SKIP',
       label: 'Auto OFF',
       detail: 'Mode Auto A/A+ di Paper Trading sedang nonaktif.',
+      passedCount,
+      totalChecks,
+      checks,
+      failedMetrics,
     };
   }
 
-  if (cfg.autoMinGrade === 'A+' && pair.grade !== 'A+') {
+  if (!gradePass) {
+    const label = cfg.autoMinGrade === 'A+' && pair.grade === 'A' ? 'Filter A+' : `Grade ${pair.grade}`;
     return {
       kind: 'SKIP',
-      label: 'Filter A+',
-      detail: 'Filter Paper Desk hanya mengizinkan Grade A+ (pair ini Grade A).',
+      label,
+      detail:
+        cfg.autoMinGrade === 'A+'
+          ? `Filter Paper Desk hanya mengizinkan Grade A+ (pair ini Grade ${pair.grade}).`
+          : `Auto-Entry hanya untuk Grade A / A+ (pair ini Grade ${pair.grade}).`,
+      passedCount,
+      totalChecks,
+      checks,
+      failedMetrics,
     };
   }
 
-  const dir = pair.tradePlan.direction;
-  const archetype = pair.tradePlan.archetype;
   const shortReasons: string[] = [];
   const fullReasons: string[] = [];
 
-  if (dir === 'NEUTRAL' || archetype === 'NO_SETUP') {
+  if (!hasDir) {
     shortReasons.push('No Setup');
     fullReasons.push('belum ada arah/setup aktif');
   } else {
@@ -228,27 +349,21 @@ export function getAutoEntryStatus(
       shortReasons.push('BTC Kompas');
       fullReasons.push('BTC dikecualikan (dipakai sebagai kompas arah)');
     }
-    if (cfg.requireH4Alignment && pair.h4Bias !== dir) {
+    if (failedH4) {
       shortReasons.push('Beda H4');
       fullReasons.push(`bias H4 (${pair.h4Bias}) tidak searah ${dir}`);
     }
-    if (
-      cfg.requireCoreSetup &&
-      archetype !== 'VWAP_PULLBACK' &&
-      archetype !== 'HTF_BREAK_RETEST'
-    ) {
+    if (failedSetup) {
       shortReasons.push(shortSetupLabel(archetype));
       fullReasons.push(`setup ${shortSetupLabel(archetype)} dilewati (hanya Pullback & Break)`);
     }
-    if (cfg.requireTrendEnergy) {
-      if (pair.adxM15 < 20) {
-        shortReasons.push('ADX<20');
-        fullReasons.push(`ADX M15 ${pair.adxM15.toFixed(0)} < 20`);
-      }
-      if (pair.m15AtrPct < 0.7) {
-        shortReasons.push('ATR<0.7%');
-        fullReasons.push(`ATR M15 ${pair.m15AtrPct.toFixed(2)}% < 0.70%`);
-      }
+    if (failedAdx) {
+      shortReasons.push('ADX<20');
+      fullReasons.push(`ADX M15 ${pair.adxM15.toFixed(0)} < 20`);
+    }
+    if (failedAtr) {
+      shortReasons.push('ATR<0.7%');
+      fullReasons.push(`ATR M15 ${pair.m15AtrPct.toFixed(2)}% < 0.70%`);
     }
   }
 
@@ -260,7 +375,11 @@ export function getAutoEntryStatus(
     return {
       kind: 'SKIP',
       label,
-      detail: `Tertahan filter Auto-Entry: ${fullReasons.join(' · ')}. Tetap bisa klik Order Paper manual.`,
+      detail: `Belum terpenuhi: ${fullReasons.join(' · ')}. Tetap bisa klik Order Paper manual.`,
+      passedCount,
+      totalChecks,
+      checks,
+      failedMetrics,
     };
   }
 
@@ -268,26 +387,50 @@ export function getAutoEntryStatus(
   const cooldownUntil = account.symbolCooldownUntil[pair.symbol] ?? 0;
   if (cooldownUntil > now) {
     const mins = Math.max(1, Math.ceil((cooldownUntil - now) / 60_000));
+    const runtimeChecks: AutoEntryCheck[] = [
+      ...checks,
+      { id: 'COOLDOWN', label: `Jeda ${mins}m`, passed: false },
+    ];
     return {
       kind: 'WAIT',
       label: `Jeda ${mins}m`,
       detail: `Cooldown ${mins} menit setelah posisi sebelumnya ditutup agar tidak langsung re-entry.`,
+      passedCount,
+      totalChecks: runtimeChecks.length,
+      checks: runtimeChecks,
+      failedMetrics,
     };
   }
 
   if (dir !== 'NEUTRAL' && !passesDirectionalExposureCap(account, dir)) {
+    const runtimeChecks: AutoEntryCheck[] = [
+      ...checks,
+      { id: 'DIR_CAP', label: `Maks ${cfg.maxSameDirection} ${dir}`, passed: false },
+    ];
     return {
       kind: 'WAIT',
       label: `Maks ${cfg.maxSameDirection} ${dir}`,
       detail: `Batas maksimal ${cfg.maxSameDirection} posisi/order searah ${dir} sudah tercapai.`,
+      passedCount,
+      totalChecks: runtimeChecks.length,
+      checks: runtimeChecks,
+      failedMetrics,
     };
   }
 
   if (account.openPositions.length + account.pendingOrders.length >= cfg.maxPositions) {
+    const runtimeChecks: AutoEntryCheck[] = [
+      ...checks,
+      { id: 'SLOT', label: `Slot ${cfg.maxPositions}/${cfg.maxPositions}`, passed: false },
+    ];
     return {
       kind: 'WAIT',
       label: 'Slot Penuh',
       detail: `Slot maksimal Paper Trading (${cfg.maxPositions}/${cfg.maxPositions}) sudah terisi penuh.`,
+      passedCount,
+      totalChecks: runtimeChecks.length,
+      checks: runtimeChecks,
+      failedMetrics,
     };
   }
 
@@ -306,17 +449,29 @@ export function getAutoEntryStatus(
         )
       : null;
   if (!sizing) {
+    const runtimeChecks: AutoEntryCheck[] = [
+      ...checks,
+      { id: 'MARGIN', label: 'Margin < $5', passed: false },
+    ];
     return {
       kind: 'WAIT',
       label: 'Margin Kurang',
       detail: 'Margin tersedia belum cukup untuk order minimal $5 notional.',
+      passedCount,
+      totalChecks: runtimeChecks.length,
+      checks: runtimeChecks,
+      failedMetrics,
     };
   }
 
   return {
     kind: 'ELIGIBLE',
     label: 'AUTO ✓',
-    detail: 'Lolos seluruh filter Auto-Entry — siap dipasang Limit Order pada scan berikutnya.',
+    detail: 'Semua syarat Auto-Entry terpenuhi — siap dipasang Limit Order otomatis.',
+    passedCount,
+    totalChecks,
+    checks,
+    failedMetrics,
   };
 }
 
