@@ -33,12 +33,14 @@ import {
 } from '../../shared/paperEngine';
 import { runHistoricalBacktest, type BacktestProgress } from '../../shared/backtestEngine';
 import { browserBinanceClient } from '../services/dataClient';
+import type { BinanceStreamStatus } from '../hooks/useBinanceMarkStream';
 import { formatLocalClock, formatPrice, gradeBadgeClass } from '../utils/format';
 
 type TerminalTab = 'POSITIONS' | 'PENDING' | 'HISTORY' | 'BACKTEST';
 
 interface PaperTerminalProps {
   account: PaperAccountState;
+  streamStatus?: BinanceStreamStatus;
   onUpdateConfig: (patch: Partial<PaperConfig>) => void;
   onResetAccount: (initialBalance: number) => void;
   onCancelPending: (orderId: string) => void;
@@ -436,6 +438,7 @@ function TradeHistoryRows({
 
 export function PaperTerminal({
   account,
+  streamStatus,
   onUpdateConfig,
   onResetAccount,
   onCancelPending,
@@ -615,6 +618,44 @@ export function PaperTerminal({
                 ? 'Auto Lev Iso'
                 : `${account.config.leverage}x Iso`}
             </span>
+
+            {streamStatus && (
+              <span
+                title={
+                  streamStatus.state === 'LIVE'
+                    ? `WebSocket Mark Price Binance aktif (1 detik) untuk ${streamStatus.symbolCount} pair — 0 kuota REST API, aman dari rate-limit`
+                    : streamStatus.state === 'IDLE'
+                      ? 'WebSocket 1 detik otomatis aktif saat ada Posisi Aktif atau Pending Order (0 koneksi saat kosong)'
+                      : 'Menghubungkan ulang WebSocket Binance dengan jeda backoff aman...'
+                }
+                className={`num inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[10.5px] font-medium ${
+                  streamStatus.state === 'LIVE'
+                    ? 'border-emerald-400/30 bg-emerald-400/[0.09] text-emerald-200'
+                    : streamStatus.state === 'IDLE'
+                      ? 'border-white/[0.07] bg-[#11161F] text-slate-500'
+                      : 'border-amber-400/30 bg-amber-400/[0.09] text-amber-200'
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    streamStatus.state === 'LIVE'
+                      ? 'animate-pulse bg-emerald-400'
+                      : streamStatus.state === 'IDLE'
+                        ? 'bg-slate-600'
+                        : 'animate-pulse bg-amber-400'
+                  }`}
+                />
+                <span>
+                  {streamStatus.state === 'LIVE'
+                    ? `WS Live 1d (${streamStatus.symbolCount})`
+                    : streamStatus.state === 'IDLE'
+                      ? 'WS Standby'
+                      : streamStatus.state === 'CONNECTING'
+                        ? 'WS Menghubungkan...'
+                        : 'WS Reconnect...'}
+                </span>
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-2">

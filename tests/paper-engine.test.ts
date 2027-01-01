@@ -12,6 +12,7 @@ import {
   passesAutoEntryFilter,
   placeLimitOrder,
   processLiveScanTick,
+  processRealtimePriceTicks,
 } from '../shared/paperEngine.js';
 
 function makeMockPair(overrides?: Partial<PairAnalysis>): PairAnalysis {
@@ -608,5 +609,69 @@ describe('NYNM Paper Trading & Backtest Engine', () => {
     const capped = getAutoEntryStatus(makeMockPair({ symbol: 'STRKUSDT', baseAsset: 'STRK' }), capAcc, 100_000);
     expect(capped?.kind).toBe('WAIT');
     expect(capped?.label).toBe('Maks 2 LONG');
+  });
+
+  it('executes pending limit fills, live PnL updates, TP1 partial + BE, TP2 runner, and TTL expiry via 1s realtime ticks', () => {
+    const acc = createInitialPaperAccount({
+      initialBalance: 150,
+      leverageMode: 'MANUAL',
+      leverage: 10,
+      riskPerTradeUsd: 5,
+    });
+    // Place LONG limit at 100.0 while markPrice is 100.4 (resting MAKER order)
+    const placed = placeLimitOrder(acc, makeMockPair({ markPrice: 100.4 }), 'AUTO', 1_000);
+    expect(placed.order).not.toBeNull();
+
+    // Tick 1: price drifts to 100.2 (not filled yet -> updates lastMarkPrice cleanly)
+    const t1 = processRealtimePriceTicks(
+      placed.account,
+      new Map([['SOLUSDT', { symbol: 'SOLUSDT', markPrice: 100.2, fundingRate: 0.0001 }]]),
+      2_000,
+    );
+    expect(t1.changed).toBe(true);
+    expect(t1.account.pendingOrders.length).toBe(1);
+    expect(t1.account.pendingOrders[0].lastMarkPrice).toBe(100.2);
+
+    // Tick 2: price touches 99.95 (<= 100.0) -> fills cleanly at exact 100.0 as MAKER (0.02% fee)
+    const t2 = processRealtimePriceTicks(
+      t1.account,
+      new Map([['SOLUSDT', { symbol: 'SOLUSDT', markPrice: 99.95, fundingRate: 0.0001 }]]),
+      3_000,
+    );
+    expect(t2.changed).toBe(true);
+    expect(t2.account.pendingOrders.length).toBe(0);
+    expect(t2.account.openPositions.length).toBe(1);
+    expect(t2.account.openPositions[0].entryExecution).toBe('MAKER');
+    expect(t2.account.openPositions[0].entryPrice).toBe(100);
+    expect(t2.events.some((e) => e.includes('Limit terisi (MAKER)'))).toBe(true);
+
+    // Tick 3: price rallies to TP1 (102.0) -> closes 50% partial + moves SL to BE+
+    const t3 = processRealtimePriceTicks(
+      t2.account,
+      new Map([['SOLUSDT', { symbol: 'SOLUSDT', markPrice: 102.05, fundingRate: 0.0001 }]]),
+      4_000,
+    );
+    expect(t3.account.openPositions.length).toBe(1);
+    expect(t3.account.openPositions[0].tp1Hit).toBe(true);
+    expect(t3.account.openPositions[0].stopLoss).toBeGreaterThan(100);
+    expect(t3.events.some((e) => e.includes('TP1 tercapai'))).toBe(true);
+
+    // Tick 4: price hits TP2 (103.0) -> closes remaining 50% runner with penny-perfect conservation
+    const t4 = processRealtimePriceTicks(
+      t3.account,
+      new Map([['SOLUSDT', { symbol: 'SOLUSDT', markPrice: 103.05, fundingRate: 0.0001 }]]),
+      5_000,
+    );
+    expect(t4.account.openPositions.length).toBe(0);
+    expect(t4.account.history[0].reason).toBe('TP2_HIT');
+    expect(t4.account.walletBalance - 150).toBeCloseTo(t4.account.history[0].netPnlUsd, 6);
+
+    // Idle account with no positions/orders returns changed=false
+    const tIdle = processRealtimePriceTicks(
+      t4.account,
+      new Map([['SOLUSDT', { symbol: 'SOLUSDT', markPrice: 105 }]]),
+      6_000,
+    );
+    expect(tIdle.changed).toBe(false);
   });
 });

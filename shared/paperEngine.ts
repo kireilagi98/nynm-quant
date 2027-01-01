@@ -1242,6 +1242,139 @@ export function evaluatePendingOrderAgainstBar(
   };
 }
 
+export interface RealtimePriceTick {
+  symbol: string;
+  markPrice: number;
+  fundingRate?: number;
+}
+
+/**
+ * High-frequency (1s) WebSocket mark-price tick evaluator for active Paper Positions & Pending Orders.
+ * - Uses identical Binance execution physics as processLiveScanTick & backtestEngine
+ * - NEVER auto-places new setups (new entries stay strictly on closed M15 scans — zero mid-candle repaint)
+ * - Uses local `now` clock domain so OS vs Binance server clock skew never corrupts TTL or 8h funding
+ */
+export function processRealtimePriceTicks(
+  account: PaperAccountState,
+  ticks: ReadonlyMap<string, RealtimePriceTick>,
+  now = Date.now(),
+): { account: PaperAccountState; events: string[]; changed: boolean } {
+  if (account.openPositions.length === 0 && account.pendingOrders.length === 0) {
+    return { account, events: [], changed: false };
+  }
+
+  let changed = false;
+  const events: string[] = [];
+  let wallet = account.walletBalance;
+  const nextOpen: PaperPosition[] = [];
+  const nextPending: PaperOrder[] = [];
+  let nextHistory = account.history;
+  let nextCooldown = account.symbolCooldownUntil;
+
+  // 1. Evaluate open positions against live 1s markPrice & 8h funding rate
+  for (const pos of account.openPositions) {
+    const tick = ticks.get(pos.symbol);
+    if (!tick || !Number.isFinite(tick.markPrice) || tick.markPrice <= 0) {
+      nextOpen.push(pos);
+      continue;
+    }
+
+    const bar: PriceBar = {
+      high: tick.markPrice,
+      low: tick.markPrice,
+      close: tick.markPrice,
+      time: now,
+      fundingRate: tick.fundingRate,
+    };
+    const res = evaluatePositionAgainstBar(wallet, pos, bar, account.config, true);
+    wallet = res.walletBalance;
+
+    if (res.closedRecord) {
+      changed = true;
+      nextHistory = appendHistory(nextHistory, res.closedRecord);
+      nextCooldown = { ...nextCooldown, [pos.symbol]: now + COOLDOWN_AFTER_CLOSE_MS };
+      events.push(
+        `${pos.baseAsset} ${res.closedRecord.reason.replace('_', ' ')} (${res.closedRecord.netPnlUsd >= 0 ? '+' : ''}$${res.closedRecord.netPnlUsd.toFixed(2)})`,
+      );
+    } else if (res.position) {
+      if (!pos.tp1Hit && res.position.tp1Hit) {
+        changed = true;
+        events.push(`${pos.baseAsset} TP1 tercapai (50% profit diamankan, SL geser ke BE)`);
+      }
+      if (
+        res.position.markPrice !== pos.markPrice ||
+        res.position.fundingPnlUsd !== pos.fundingPnlUsd ||
+        res.position.tp1Hit !== pos.tp1Hit
+      ) {
+        changed = true;
+      }
+      nextOpen.push(res.position);
+    }
+  }
+
+  // 2. Evaluate pending limit orders against live 1s markPrice & TTL expiry
+  for (const ord of account.pendingOrders) {
+    const tick = ticks.get(ord.symbol);
+    const hasTick = Boolean(tick && Number.isFinite(tick.markPrice) && tick.markPrice > 0);
+    if (!hasTick && now < ord.expiresAt) {
+      nextPending.push(ord);
+      continue;
+    }
+
+    const price = hasTick ? tick!.markPrice : ord.lastMarkPrice;
+    const bar: PriceBar = {
+      high: price,
+      low: price,
+      close: price,
+      time: now,
+      fundingRate: tick?.fundingRate,
+    };
+    const res = evaluatePendingOrderAgainstBar(wallet, ord, bar, account.config);
+    wallet = res.walletBalance;
+
+    if (res.closedRecord) {
+      changed = true;
+      nextHistory = appendHistory(nextHistory, res.closedRecord);
+      if (res.closedRecord.reason !== 'EXPIRED') {
+        nextCooldown = { ...nextCooldown, [ord.symbol]: now + COOLDOWN_AFTER_CLOSE_MS };
+      } else {
+        events.push(`Pending ${ord.baseAsset} kedaluwarsa / terlewati`);
+      }
+    } else if (res.openedPosition) {
+      changed = true;
+      nextOpen.push(res.openedPosition);
+      events.push(
+        `Limit terisi (${res.openedPosition.entryExecution}): ${ord.baseAsset} ${ord.direction} ${ord.leverage}x @${res.openedPosition.entryPrice}`,
+      );
+    } else if (res.pendingOrder) {
+      if (res.pendingOrder.lastMarkPrice !== ord.lastMarkPrice) {
+        changed = true;
+      }
+      nextPending.push(res.pendingOrder);
+    }
+  }
+
+  if (!changed) {
+    return { account, events: [], changed: false };
+  }
+
+  const nextState: PaperAccountState = {
+    ...account,
+    walletBalance: wallet,
+    openPositions: nextOpen,
+    pendingOrders: nextPending,
+    history: nextHistory,
+    symbolCooldownUntil: nextCooldown,
+    lastTickAt: now,
+  };
+
+  return {
+    account: updateDrawdownStats(nextState),
+    events,
+    changed: true,
+  };
+}
+
 /**
  * Live Paper Trading tick executed on every scan update:
  * 1) Evaluates Open Positions against latest markPrice, strict post-creation M15 high/low & 8h funding

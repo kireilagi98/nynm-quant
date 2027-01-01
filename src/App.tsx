@@ -17,8 +17,11 @@ import {
   getAutoEntryStatus,
   placeLimitOrder,
   processLiveScanTick,
+  processRealtimePriceTicks,
   sanitizePaperConfig,
+  type RealtimePriceTick,
 } from '../shared/paperEngine';
+import { useBinanceMarkStream } from './hooks/useBinanceMarkStream';
 import { usePwa } from './hooks/usePwa';
 import { fetchFallbackQuotes, fetchMarketScan } from './services/dataClient';
 import { TopBar } from './components/TopBar';
@@ -148,13 +151,42 @@ export function App() {
   const paperAccountRef = useRef(paperAccount);
   paperAccountRef.current = paperAccount;
 
+  const lastPaperSavedAtRef = useRef(0);
+  const lastPaperStructuralSigRef = useRef('');
+
   useEffect(() => {
+    const structuralSig = [
+      paperAccount.walletBalance.toFixed(4),
+      paperAccount.openPositions.length,
+      paperAccount.pendingOrders.length,
+      paperAccount.history.length,
+      JSON.stringify(paperAccount.config),
+    ].join('|');
+    const now = Date.now();
+    const isStructuralChange = structuralSig !== lastPaperStructuralSigRef.current;
+    if (!isStructuralChange && now - lastPaperSavedAtRef.current < 5_000) {
+      return;
+    }
     try {
       localStorage.setItem('nynm_paper_account_v1', JSON.stringify(paperAccount));
+      lastPaperSavedAtRef.current = now;
+      lastPaperStructuralSigRef.current = structuralSig;
     } catch {
       // ignore storage errors
     }
   }, [paperAccount]);
+
+  useEffect(() => {
+    const flushOnUnload = () => {
+      try {
+        localStorage.setItem('nynm_paper_account_v1', JSON.stringify(paperAccountRef.current));
+      } catch {
+        // ignore storage errors
+      }
+    };
+    window.addEventListener('beforeunload', flushOnUnload);
+    return () => window.removeEventListener('beforeunload', flushOnUnload);
+  }, []);
 
   useEffect(() => {
     try {
@@ -208,7 +240,7 @@ export function App() {
             : undefined;
         if (seq !== scanSeqRef.current) return;
 
-        // Update live Paper Trading desk (fills, SL/TP1/TP2, 8h funding, & Auto A/A+ Pending Limit up to max 3 slots)
+        // Update live Paper Trading desk (fills, SL/TP1/TP2, 8h funding, & Auto A/A+ Pending Limit up to maxPositions)
         const paperTick = processLiveScanTick(
           paperAccountRef.current,
           json.pairs,
@@ -216,6 +248,7 @@ export function App() {
           undefined,
           fallbackQuotes,
         );
+        paperAccountRef.current = paperTick.account;
         setPaperAccount(paperTick.account);
         if (paperTick.events.length > 0) {
           const msg =
@@ -367,40 +400,90 @@ export function App() {
     }
   };
 
-  const showToast = (msg: string) => {
+  const showToast = useCallback((msg: string) => {
     setToast(msg);
     window.setTimeout(() => {
       setToast((curr) => (curr === msg ? null : curr));
-    }, 2800);
-  };
+    }, 3200);
+  }, []);
+
+  // Primitive sorted key so 1-second markPrice updates NEVER trigger unnecessary WebSocket reconnects
+  const paperStreamSymbolsKey = useMemo(() => {
+    const syms = new Set<string>();
+    for (const p of paperAccount.openPositions) syms.add(p.symbol);
+    for (const o of paperAccount.pendingOrders) syms.add(o.symbol);
+    return Array.from(syms).sort().join(',');
+  }, [paperAccount.openPositions, paperAccount.pendingOrders]);
+
+  const handleRealtimeMarkTicks = useCallback(
+    (ticks: ReadonlyMap<string, RealtimePriceTick>) => {
+      const res = processRealtimePriceTicks(paperAccountRef.current, ticks, Date.now());
+      if (!res.changed) return;
+      paperAccountRef.current = res.account;
+      setPaperAccount(res.account);
+      if (res.events.length > 0) {
+        const msg =
+          res.events.length === 1
+            ? `[Paper Live] ${res.events[0]}`
+            : `[Paper Live] ${res.events[0]} (+${res.events.length - 1} aksi lainnya)`;
+        showToast(msg);
+      }
+    },
+    [showToast],
+  );
+
+  const paperStreamStatus = useBinanceMarkStream(paperStreamSymbolsKey, handleRealtimeMarkTicks);
+
+  // Lightweight local TTL expiry sweep (0 network calls) so pending orders expire promptly even if offline
+  useEffect(() => {
+    if (paperAccount.pendingOrders.length === 0) return;
+    const emptyTicks = new Map<string, RealtimePriceTick>();
+    const id = window.setInterval(() => {
+      const res = processRealtimePriceTicks(paperAccountRef.current, emptyTicks, Date.now());
+      if (!res.changed) return;
+      paperAccountRef.current = res.account;
+      setPaperAccount(res.account);
+      if (res.events.length > 0) {
+        showToast(`[Paper] ${res.events[0]}`);
+      }
+    }, 15_000);
+    return () => window.clearInterval(id);
+  }, [paperAccount.pendingOrders.length, showToast]);
 
   const handleUpdatePaperConfig = (patch: Partial<PaperConfig>) => {
-    setPaperAccount((prev) => ({
-      ...prev,
-      config: sanitizePaperConfig({ ...prev.config, ...patch }),
-    }));
+    const next: PaperAccountState = {
+      ...paperAccountRef.current,
+      config: sanitizePaperConfig({ ...paperAccountRef.current.config, ...patch }),
+    };
+    paperAccountRef.current = next;
+    setPaperAccount(next);
   };
 
   const handleResetPaperAccount = (initialBalance: number) => {
-    setPaperAccount((prev) =>
-      createInitialPaperAccount({ ...prev.config, initialBalance }),
-    );
+    const next = createInitialPaperAccount({ ...paperAccountRef.current.config, initialBalance });
+    paperAccountRef.current = next;
+    setPaperAccount(next);
     showToast(`Akun Paper Trading direset ke modal $${initialBalance}.`);
   };
 
   const handleCancelPaperPending = (orderId: string) => {
-    setPaperAccount((prev) => cancelPendingOrder(prev, orderId, Date.now(), 'CANCELLED'));
+    const next = cancelPendingOrder(paperAccountRef.current, orderId, Date.now(), 'CANCELLED');
+    paperAccountRef.current = next;
+    setPaperAccount(next);
     showToast('Pending Limit Order dibatalkan.');
   };
 
   const handleClosePaperPosition = (positionId: string) => {
-    setPaperAccount((prev) => closePositionMarket(prev, positionId, Date.now()));
+    const next = closePositionMarket(paperAccountRef.current, positionId, Date.now());
+    paperAccountRef.current = next;
+    setPaperAccount(next);
     showToast('Posisi Paper Trading ditutup pada harga mark saat ini.');
   };
 
   const handleManualPaperOrder = (pair: PairAnalysis) => {
-    const res = placeLimitOrder(paperAccount, pair, 'MANUAL', Date.now());
+    const res = placeLimitOrder(paperAccountRef.current, pair, 'MANUAL', Date.now());
     if (res.order) {
+      paperAccountRef.current = res.account;
       setPaperAccount(res.account);
       showToast(
         `[Paper] Limit ${res.order.direction} ${pair.baseAsset} (${res.order.leverage}x) dipasang @${res.order.limitPrice}`,
@@ -570,6 +653,7 @@ export function App() {
         {/* Binance Futures-Style Bottom Paper Trading & Backtest Desk */}
         <PaperTerminal
           account={paperAccount}
+          streamStatus={paperStreamStatus}
           onUpdateConfig={handleUpdatePaperConfig}
           onResetAccount={handleResetPaperAccount}
           onCancelPending={handleCancelPaperPending}
