@@ -21,6 +21,10 @@ export interface PaperConfig {
   pendingTtlMinutes: number; // auto cancel unfilled pending limit (default 60m = 4 M15 bars)
   makerFeeRate: number; // Binance USD-M VIP0 default 0.0002 (0.02%), BNB -10% = 0.00018
   takerFeeRate: number; // Binance USD-M VIP0 default 0.0005 (0.05%), BNB -10% = 0.00045
+  /** Principled Auto-Entry discipline filters */
+  excludeBtc: boolean; // Keep BTC as regime compass; focus M15 scalping on trending altcoins
+  requireH4Alignment: boolean; // Require H4 === H1 === M15 full multi-timeframe confluence
+  requireTrendEnergy: boolean; // Anti-chop: require ADX(14) >= 20 and M15 ATR >= 0.40%
 }
 
 export interface PaperOrder {
@@ -169,6 +173,9 @@ export interface BacktestConfig {
   riskPerTradeUsd: number;
   makerFeeRate?: number;
   takerFeeRate?: number;
+  excludeBtc?: boolean;
+  requireH4Alignment?: boolean;
+  requireTrendEnergy?: boolean;
   days: 3 | 5 | 7;
   universeLimit: 8 | 12 | 16;
   minGrade: 'A' | 'B'; // 'A' = A+ & A only; 'B' = A+, A, B

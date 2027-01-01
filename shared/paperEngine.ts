@@ -21,6 +21,9 @@ export const DEFAULT_PAPER_CONFIG: PaperConfig = {
   pendingTtlMinutes: 60,
   makerFeeRate: 0.0002, // Binance USD-M VIP0 Maker 0.02%
   takerFeeRate: 0.0005, // Binance USD-M VIP0 Taker 0.05%
+  excludeBtc: true,
+  requireH4Alignment: true,
+  requireTrendEnergy: true,
 };
 
 const MAINT_MARGIN_RATE = 0.005; // 0.5% conservative Binance tier-1 isolated MMR + liquidation fee buffer
@@ -102,7 +105,25 @@ export function sanitizePaperConfig(partial?: Partial<PaperConfig>): PaperConfig
       0,
       0.01,
     ),
+    excludeBtc: base.excludeBtc !== undefined ? Boolean(base.excludeBtc) : true,
+    requireH4Alignment:
+      base.requireH4Alignment !== undefined ? Boolean(base.requireH4Alignment) : true,
+    requireTrendEnergy:
+      base.requireTrendEnergy !== undefined ? Boolean(base.requireTrendEnergy) : true,
   };
+}
+
+/**
+ * Principled institutional auto-entry quality filter shared identically by Live Paper Trading
+ * and Historical Walk-Forward Backtesting.
+ */
+export function passesAutoEntryFilter(pair: PairAnalysis, config: PaperConfig): boolean {
+  const dir = pair.tradePlan.direction;
+  if (dir === 'NEUTRAL' || pair.tradePlan.archetype === 'NO_SETUP') return false;
+  if (config.excludeBtc && pair.symbol === 'BTCUSDT') return false;
+  if (config.requireH4Alignment && pair.h4Bias !== dir) return false;
+  if (config.requireTrendEnergy && (pair.adxM15 < 20 || pair.m15AtrPct < 0.4)) return false;
+  return true;
 }
 
 export function createInitialPaperAccount(
@@ -983,7 +1004,7 @@ export function processLiveScanTick(
         break;
       }
       if (!eligibleGrades.has(pair.grade)) continue;
-      if (pair.tradePlan.direction === 'NEUTRAL' || pair.tradePlan.archetype === 'NO_SETUP') continue;
+      if (!passesAutoEntryFilter(pair, nextState.config)) continue;
       if ((nextState.symbolCooldownUntil[pair.symbol] ?? 0) > now) continue;
 
       const placed = placeLimitOrder(nextState, pair, 'AUTO', now);

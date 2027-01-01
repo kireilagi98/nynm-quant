@@ -24,6 +24,7 @@ import {
   createInitialPaperAccount,
   evaluatePendingOrderAgainstBar,
   evaluatePositionAgainstBar,
+  passesAutoEntryFilter,
   placeLimitOrder,
 } from './paperEngine.js';
 import { analyzePair, buildBtcBenchmark } from '../server/engine/analyzer.js';
@@ -318,6 +319,9 @@ export async function runHistoricalBacktest(
     riskPerTradeUsd: config.riskPerTradeUsd,
     makerFeeRate: config.makerFeeRate ?? 0.0002,
     takerFeeRate: config.takerFeeRate ?? 0.0005,
+    excludeBtc: config.excludeBtc ?? true,
+    requireH4Alignment: config.requireH4Alignment ?? true,
+    requireTrendEnergy: config.requireTrendEnergy ?? true,
     autoTradeAAPlus: true,
     pendingTtlMinutes: config.pendingTtlBars * 15,
   });
@@ -483,8 +487,7 @@ export async function runHistoricalBacktest(
 
           if (
             eligibleGrades.has(analysis.grade) &&
-            analysis.tradePlan.direction !== 'NEUTRAL' &&
-            analysis.tradePlan.archetype !== 'NO_SETUP'
+            passesAutoEntryFilter(analysis, account.config)
           ) {
             signalsDetected++;
             barSetups.push(analysis);
@@ -565,7 +568,13 @@ export async function runHistoricalBacktest(
   }
   const pairBreakdown = Array.from(byPair.values()).sort((a, b) => b.netPnlUsd - a.netPnlUsd);
 
+  const activeFilterTags: string[] = [];
+  if (account.config.excludeBtc) activeFilterTags.push('Altcoin-Only (BTC sebagai kompas)');
+  if (account.config.requireH4Alignment) activeFilterTags.push('Full MTF H4=H1=M15');
+  if (account.config.requireTrendEnergy) activeFilterTags.push('Anti-Chop ADX≥20 & ATR≥0.40%');
+
   const notes: string[] = [
+    `Filter Disiplin Auto-Entry aktif: ${activeFilterTags.length > 0 ? activeFilterTags.join(' · ') : 'Semua sinyal grade lolos tanpa filter tambahan'}.`,
     'Walk-forward ketat tanpa future leakage: setiap keputusan hanya memakai candle M15/H1/H4 & funding rate yang sudah tertutup pada timestamp tersebut.',
     `Biaya eksekusi realistis ala Binance USD-M: Maker ${(account.config.makerFeeRate * 100).toFixed(3)}% (resting Limit & TP1/TP2), Taker ${(account.config.takerFeeRate * 100).toFixed(3)}% + slippage pasar (Stop-Market SL/BE & marketable limit), serta Funding Rate historis asli per 8 jam.`,
     'Urutan eksekusi konservatif per candle: Funding 8j → Likuidasi → Stop Loss/BE → TP1 (50% + geser SL ke BE penutup fee/slippage) → TP2 (50% runner).',

@@ -498,6 +498,9 @@ export function PaperTerminal({
       riskPerTradeUsd: account.config.riskPerTradeUsd,
       makerFeeRate: account.config.makerFeeRate,
       takerFeeRate: account.config.takerFeeRate,
+      excludeBtc: account.config.excludeBtc,
+      requireH4Alignment: account.config.requireH4Alignment,
+      requireTrendEnergy: account.config.requireTrendEnergy,
       days: btDays,
       universeLimit: btUniverse,
       minGrade: btMinGrade,
@@ -877,6 +880,51 @@ export function PaperTerminal({
                   </select>
                 </div>
               </div>
+            </div>
+
+            {/* Auto-Entry Quality Filters (Proven Multi-Window Anti-Chop Discipline) */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-2 text-[10px]">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-slate-400">Filter Disiplin Auto-Entry:</span>
+                <button
+                  type="button"
+                  onClick={() => onUpdateConfig({ excludeBtc: !account.config.excludeBtc })}
+                  className={`cursor-pointer rounded-md border px-2 py-0.5 font-medium transition ${
+                    account.config.excludeBtc
+                      ? 'border-emerald-400/40 bg-emerald-400/15 text-emerald-200'
+                      : 'border-white/10 bg-[#161C27] text-slate-400'
+                  }`}
+                >
+                  {account.config.excludeBtc ? '✓ ' : ''}Kecualikan BTC (Kompas)
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateConfig({ requireH4Alignment: !account.config.requireH4Alignment })
+                  }
+                  className={`cursor-pointer rounded-md border px-2 py-0.5 font-medium transition ${
+                    account.config.requireH4Alignment
+                      ? 'border-emerald-400/40 bg-emerald-400/15 text-emerald-200'
+                      : 'border-white/10 bg-[#161C27] text-slate-400'
+                  }`}
+                >
+                  {account.config.requireH4Alignment ? '✓ ' : ''}Wajib Searah H4
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateConfig({ requireTrendEnergy: !account.config.requireTrendEnergy })
+                  }
+                  className={`cursor-pointer rounded-md border px-2 py-0.5 font-medium transition ${
+                    account.config.requireTrendEnergy
+                      ? 'border-emerald-400/40 bg-emerald-400/15 text-emerald-200'
+                      : 'border-white/10 bg-[#161C27] text-slate-400'
+                  }`}
+                >
+                  {account.config.requireTrendEnergy ? '✓ ' : ''}Anti-Chop (ADX≥20 &amp; ATR≥0.4%)
+                </button>
+              </div>
+              <span className="text-slate-500">Berlaku di Auto A/A+ &amp; Backtest</span>
             </div>
 
             {/* Real Binance Fee Tier & Realism Disclosure */}

@@ -8,6 +8,7 @@ import {
   createInitialPaperAccount,
   evaluatePendingOrderAgainstBar,
   evaluatePositionAgainstBar,
+  passesAutoEntryFilter,
   placeLimitOrder,
   processLiveScanTick,
 } from '../shared/paperEngine.js';
@@ -361,5 +362,20 @@ describe('NYNM Paper Trading & Backtest Engine', () => {
     const tickFallback = processLiveScanTick(tickOld.account, [], 115_000, 'A', fallback);
     expect(tickFallback.account.openPositions.length).toBe(1);
     expect(tickFallback.account.openPositions[0].markPrice).toBe(99.9);
+  });
+
+  it('enforces principled auto-entry filters (exclude BTC, H4 alignment, ADX>=20 & ATR>=0.40%)', () => {
+    const cfg = createInitialPaperAccount().config;
+    expect(passesAutoEntryFilter(makeMockPair(), cfg)).toBe(true);
+    // Blocks BTCUSDT when excludeBtc=true
+    expect(passesAutoEntryFilter(makeMockPair({ symbol: 'BTCUSDT', baseAsset: 'BTC' }), cfg)).toBe(false);
+    expect(
+      passesAutoEntryFilter(makeMockPair({ symbol: 'BTCUSDT', baseAsset: 'BTC' }), { ...cfg, excludeBtc: false }),
+    ).toBe(true);
+    // Blocks counter-H4
+    expect(passesAutoEntryFilter(makeMockPair({ h4Bias: 'SHORT' }), cfg)).toBe(false);
+    // Blocks low ADX (< 20) and tight ATR (< 0.40%)
+    expect(passesAutoEntryFilter(makeMockPair({ adxM15: 17 }), cfg)).toBe(false);
+    expect(passesAutoEntryFilter(makeMockPair({ m15AtrPct: 0.32 }), cfg)).toBe(false);
   });
 });
