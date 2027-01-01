@@ -74,6 +74,7 @@ export function useBinanceMarkStream(
     let reconnectTimer: number | null = null;
     let reconnectAttempt = 0;
     let lastMessageAt = 0;
+    let lastFlushAt = 0;
 
     const pendingTicks = new Map<string, RealtimePriceTick>();
 
@@ -92,6 +93,7 @@ export function useBinanceMarkStream(
       const batch = new Map(pendingTicks);
       pendingTicks.clear();
       const now = Date.now();
+      lastFlushAt = now;
       setStatus((prev) =>
         prev.state === 'LIVE' && prev.symbolCount === activeSymbols.length
           ? { ...prev, lastTickAt: now }
@@ -163,16 +165,25 @@ export function useBinanceMarkStream(
             const markPrice = Number(d.p);
             if (!Number.isFinite(markPrice) || markPrice <= 0) return;
             reconnectAttempt = 0;
-            lastMessageAt = Date.now();
+            const now = Date.now();
+            lastMessageAt = now;
             const parsedFunding = d.r !== undefined ? Number(d.r) : undefined;
-            pendingTicks.set(d.s.toUpperCase(), {
-              symbol: d.s.toUpperCase(),
+            const sym = d.s.toUpperCase();
+            const prevTick = pendingTicks.get(sym);
+            pendingTicks.set(sym, {
+              symbol: sym,
               markPrice,
+              high: prevTick?.high !== undefined ? Math.max(prevTick.high, markPrice) : markPrice,
+              low: prevTick?.low !== undefined ? Math.min(prevTick.low, markPrice) : markPrice,
               fundingRate:
                 parsedFunding !== undefined && Number.isFinite(parsedFunding)
                   ? parsedFunding
-                  : undefined,
+                  : prevTick?.fundingRate,
             });
+            // Flush directly from WS onmessage (immune to Chromium/Brave background-tab setInterval throttling!)
+            if (now - lastFlushAt >= BATCH_FLUSH_INTERVAL_MS) {
+              flushTicks();
+            }
           } catch {
             // ignore malformed frame
           }

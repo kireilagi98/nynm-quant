@@ -132,6 +132,9 @@ export function App() {
   const scanAbortRef = useRef<AbortController | null>(null);
   const autoRefreshRef = useRef(autoRefreshSec);
   autoRefreshRef.current = autoRefreshSec;
+  const isScanningRef = useRef(isScanning);
+  isScanningRef.current = isScanning;
+  const nextRefreshAtRef = useRef<number | null>(null);
 
   const [riskMode, setRiskMode] = useState<'USD' | 'PCT'>(() => readStoredRiskMode());
   const [riskFixedUsd, setRiskFixedUsd] = useState<number>(() =>
@@ -290,6 +293,7 @@ export function App() {
           return json.pairs[0]?.symbol ?? null;
         });
         if (autoRefreshRef.current > 0) {
+          nextRefreshAtRef.current = Date.now() + autoRefreshRef.current * 1000;
           setNextRefreshIn(autoRefreshRef.current);
         }
       } catch (err) {
@@ -311,27 +315,46 @@ export function App() {
     };
   }, [runScan]);
 
+  // Wall-clock Auto-Refresh scheduler: immune to Brave/Chrome background-tab setInterval throttling
+  // (previously `prev - 1` stretched a 2-minute scan into 2 hours when tab was in background!)
+  const checkDueAutoRefresh = useCallback(() => {
+    const sec = autoRefreshRef.current;
+    if (sec <= 0) return;
+    const dueAt = nextRefreshAtRef.current;
+    if (dueAt === null) {
+      nextRefreshAtRef.current = Date.now() + sec * 1000;
+      setNextRefreshIn(sec);
+      return;
+    }
+    const remainingSec = Math.max(0, Math.ceil((dueAt - Date.now()) / 1000));
+    setNextRefreshIn(remainingSec);
+    if (remainingSec === 0 && !isScanningRef.current) {
+      nextRefreshAtRef.current = Date.now() + sec * 1000;
+      setNextRefreshIn(sec);
+      void runScan(true);
+    }
+  }, [runScan]);
+
   useEffect(() => {
     if (autoRefreshSec <= 0) {
+      nextRefreshAtRef.current = null;
       setNextRefreshIn(null);
       return;
     }
+    nextRefreshAtRef.current = Date.now() + autoRefreshSec * 1000;
     setNextRefreshIn(autoRefreshSec);
-    const id = window.setInterval(() => {
-      setNextRefreshIn((prev) => {
-        if (prev === null) return autoRefreshSec;
-        return prev > 0 ? prev - 1 : 0;
-      });
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, [autoRefreshSec]);
-
-  useEffect(() => {
-    if (autoRefreshSec > 0 && nextRefreshIn === 0 && !isScanning) {
-      setNextRefreshIn(autoRefreshSec);
-      void runScan(true);
-    }
-  }, [autoRefreshSec, nextRefreshIn, isScanning, runScan]);
+    const id = window.setInterval(checkDueAutoRefresh, 1000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        checkDueAutoRefresh();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [autoRefreshSec, checkDueAutoRefresh]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -421,18 +444,28 @@ export function App() {
   const handleRealtimeMarkTicks = useCallback(
     (ticks: ReadonlyMap<string, RealtimePriceTick>) => {
       const res = processRealtimePriceTicks(paperAccountRef.current, ticks, Date.now());
-      if (!res.changed) return;
-      paperAccountRef.current = res.account;
-      setPaperAccount(res.account);
-      if (res.events.length > 0) {
-        const msg =
-          res.events.length === 1
-            ? `[Paper Live] ${res.events[0]}`
-            : `[Paper Live] ${res.events[0]} (+${res.events.length - 1} aksi lainnya)`;
-        showToast(msg);
+      if (res.changed) {
+        paperAccountRef.current = res.account;
+        setPaperAccount(res.account);
+        if (res.events.length > 0) {
+          const msg =
+            res.events.length === 1
+              ? `[Paper Live] ${res.events[0]}`
+              : `[Paper Live] ${res.events[0]} (+${res.events.length - 1} aksi lainnya)`;
+          showToast(msg);
+        }
+      }
+      // Piggyback unthrottled WS tick to fire overdue auto-scan right on 2-min wall clock even in background tabs
+      if (
+        autoRefreshRef.current > 0 &&
+        nextRefreshAtRef.current !== null &&
+        Date.now() >= nextRefreshAtRef.current &&
+        !isScanningRef.current
+      ) {
+        checkDueAutoRefresh();
       }
     },
-    [showToast],
+    [showToast, checkDueAutoRefresh],
   );
 
   const paperStreamStatus = useBinanceMarkStream(paperStreamSymbolsKey, handleRealtimeMarkTicks);

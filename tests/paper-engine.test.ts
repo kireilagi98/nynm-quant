@@ -731,4 +731,26 @@ describe('NYNM Paper Trading & Backtest Engine', () => {
     expect(afterFresh.account.openPositions.length).toBe(0);
     expect(afterFresh.account.history[0].reason).toBe('SL_HIT');
   });
+
+  it('captures intra-batch high/low limit touches in processRealtimePriceTicks even if price bounces before flush', () => {
+    const acc = createInitialPaperAccount({
+      initialBalance: 150,
+      leverageMode: 'MANUAL',
+      leverage: 10,
+      riskPerTradeUsd: 5,
+    });
+    // Place LONG limit at 100.0 while markPrice is 100.5
+    const placed = placeLimitOrder(acc, makeMockPair({ markPrice: 100.5 }), 'AUTO', 1_000);
+    // Suppose WS saw 99.92 then bounced to 100.4 before batch flush -> low=99.92, markPrice=100.4
+    const rt = processRealtimePriceTicks(
+      placed.account,
+      new Map([['SOLUSDT', { symbol: 'SOLUSDT', markPrice: 100.4, high: 100.5, low: 99.92 }]]),
+      2_000,
+    );
+    expect(rt.changed).toBe(true);
+    expect(rt.account.pendingOrders.length).toBe(0);
+    expect(rt.account.openPositions.length).toBe(1);
+    expect(rt.account.openPositions[0].entryExecution).toBe('MAKER');
+    expect(rt.account.openPositions[0].entryPrice).toBe(100);
+  });
 });

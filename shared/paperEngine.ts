@@ -1246,6 +1246,8 @@ export function evaluatePendingOrderAgainstBar(
 export interface RealtimePriceTick {
   symbol: string;
   markPrice: number;
+  high?: number;
+  low?: number;
   fundingRate?: number;
 }
 
@@ -1280,9 +1282,17 @@ export function processRealtimePriceTicks(
       continue;
     }
 
+    const barHigh =
+      tick.high !== undefined && Number.isFinite(tick.high) && tick.high > 0
+        ? Math.max(tick.high, tick.markPrice)
+        : tick.markPrice;
+    const barLow =
+      tick.low !== undefined && Number.isFinite(tick.low) && tick.low > 0
+        ? Math.min(tick.low, tick.markPrice)
+        : tick.markPrice;
     const bar: PriceBar = {
-      high: tick.markPrice,
-      low: tick.markPrice,
+      high: barHigh,
+      low: barLow,
       close: tick.markPrice,
       time: now,
       fundingRate: tick.fundingRate,
@@ -1323,9 +1333,17 @@ export function processRealtimePriceTicks(
     }
 
     const price = hasTick ? tick!.markPrice : ord.lastMarkPrice;
+    const barHigh =
+      hasTick && tick!.high !== undefined && Number.isFinite(tick!.high) && tick!.high > 0
+        ? Math.max(tick!.high, price)
+        : price;
+    const barLow =
+      hasTick && tick!.low !== undefined && Number.isFinite(tick!.low) && tick!.low > 0
+        ? Math.min(tick!.low, price)
+        : price;
     const bar: PriceBar = {
-      high: price,
-      low: price,
+      high: barHigh,
+      low: barLow,
       close: price,
       time: now,
       fundingRate: tick?.fundingRate,

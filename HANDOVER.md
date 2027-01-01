@@ -18,7 +18,7 @@
 - **Server Lokal:**
   - Produksi (Express serving `dist/` + `/api/*`): `http://127.0.0.1:4150` (akses LAN Wi-Fi: `http://<LAN-IP>:4150`)
   - Development (Vite HMR + proxy `/api` ke `4150`): `http://localhost:5173`
-- **Baseline Commit Terakhir sebelum Handover:** `f7af4dc` (`main` sinkron dengan `origin/main`)
+- **Baseline Commit Terakhir sebelum Handover:** Diperbarui bersama fix background-tab scheduler & intra-batch WS high/low (lihat Section 10) (`main` sinkron dengan `origin/main`)
 - **Lingkungan Pengembangan:**
   - OS: Windows, Shell default: **Windows PowerShell 5.1** *(hindari sintaks bash seperti `&&`, `||`, `rm -rf`, `grep`; gunakan `;` + cek `$LASTEXITCODE`)*.
   - Runtime: Node.js `v24.7.0`, npm `11.5.1`, TypeScript `5.8.3`, React `19.1.0`, Vite `6.3.2` (bundled 6.4.6), Tailwind CSS `v4.1.4`, Vitest `3.1.2`, Express `5.1.0`, TradingView `lightweight-charts` `v5.0.7`.
@@ -193,7 +193,8 @@ Semua indikator struktur dihitung pada **candle tertutup (*closed-candle discipl
    - URL: `wss://fstream.binance.com/market/stream?streams=<sym1>@markPrice@1s/...`
    - Hanya berlangganan simbol di `openPositions` + `pendingOrders` (di-memoize via primitive sorted string `paperStreamSymbolsKey` agar tick harga tiap detik **tidak pernah memicu reconnect**).
    - **0 REST API weight**, maksimal **1 koneksi gabungan**, **0 frame kontrol keluar**, langsung tutup (`WS Standby`) bila kosong.
-   - Debounce perubahan simbol `600ms`, flush batch terkoalesensi `750ms`, backoff reconnect `2s → 4s → 8s → 16s → 30s` (+ jitter) yang hanya di-reset saat pesan `markPriceUpdate` valid benar-benar masuk, watchdog soket hening `20s`, serta listener `online` & `offline`.
+   - Debounce perubahan simbol `600ms`, flush batch terkoalesensi `750ms` **langsung dari `socket.onmessage`** (kebal throttling `setInterval` pada tab background Brave/Chrome!), pelacakan `high`/`low` intra-batch agar sentuhan Limit/TP/SL singkat tidak pernah tertimpa, backoff reconnect `2s → 4s → 8s → 16s → 30s` (+ jitter) yang hanya di-reset saat pesan `markPriceUpdate` valid benar-benar masuk, watchdog soket hening `20s`, serta listener `online` & `offline`.
+   - **Wall-Clock Auto-Refresh (`src/App.tsx`):** Menggunakan `nextRefreshAtRef` berbasis `Date.now()` (bukan `prev - 1` yang melar jadi 2 jam di tab background) + trigger otomatis pada `visibilitychange` maupun saat tick WS masuk.
 2. **Anti-Race Condition & Clock-Skew Guard:**
    - Semua mutasi `paperAccount` di `src/App.tsx` memperbarui `paperAccountRef.current` secara sinkron agar tick WS, HTTP scan, dan aksi manual pengguna tidak pernah saling menimpa.
    - Semua timestamp evaluasi (`bar.time`) memakai `Date.now()` lokal (bukan `msg.data.E` Binance) agar perbedaan jam OS tidak merusak TTL/funding.
@@ -253,7 +254,7 @@ git push origin main
 ## 9. Bukti Validasi Terakhir (Commit `f7af4dc`)
 
 - **`npm run typecheck` (`tsc --noEmit`):** Lulus (`0` error).
-- **`npm test` (`vitest run`):** **28/28 tests passed** (`tests/quant-engine.test.ts` 14/14, `tests/paper-engine.test.ts` 14/14).
+- **`npm test` (`vitest run`):** **29/29 tests passed** (`tests/quant-engine.test.ts` 14/14, `tests/paper-engine.test.ts` 15/15).
 - **Fuzz & Accounting Conservation Audit (1.200 langkah acak):** Menguji kombinasi `AUTO`, `5x`, `25x`, `125x`, *flash wick* 6%, lintas funding 8 jam, tick WS 1d + scan HTTP + manual close/cancel → **`0` pelanggaran invariant**, konservasi saldo **`$0.000000` drift** pada semua mode, dan uji regresi stale-HTTP vs WS lulus.
 - **`npm run build`:** Lulus (`dist/` bersih + `dist/sw.js` ter-stamp).
 - **Live Browser Verification (`1280×820` & `390×844`):**
@@ -280,6 +281,8 @@ git push origin main
 | `80ddb77` | Baris kotak indikator LED **`E`** (Syarat Entry) berpasangan dengan **`G`** (6 Gates) di kolom `GATE / ENTRY`, serta background gradasi baris/kartu berbeda untuk pair `SIAP ENTRY`, `AKTIF`, & `PENDING`. |
 | `5db43ce` | WebSocket real-time 1 detik Binance Futures (`/market/stream`, `@markPrice@1s`) aman rate-limit + pill `WS Live 1d (N)` di Paper Desk. |
 | `f7af4dc` | Deep scan #2 (6 bug): stale-HTTP vs WS 1d guard, reset backoff WS hanya di `onmessage` + listener `offline`, perbaikan `fundingPnlUsd` kartu mobile, fallback `Max Posisi 10`, sinkronisasi nominal Reset, & perbaikan JSX `<em>future leakage</em>` + countdown `<1m`. |
+| `72fde1f` | Penambahan dokumen serah terima teknis lengkap `HANDOVER.md`. |
+| *(latest)* | Perbaikan eksekusi tab background (Brave/Chrome): wall-clock `nextRefreshAt` + `visibilitychange` catch-up scan, flush WS langsung di `onmessage`, & pelacakan `high`/`low` intra-batch agar sentuhan Limit/TP/SL di tab background tidak terlewat. |
 
 ---
 
