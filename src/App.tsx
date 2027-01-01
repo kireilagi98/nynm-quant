@@ -10,6 +10,7 @@ import {
 } from '@phosphor-icons/react';
 import type { LockedTradePlan, PairAnalysis, ScanResponse } from '../shared/types';
 import { usePwa } from './hooks/usePwa';
+import { fetchMarketScan } from './services/dataClient';
 import { TopBar } from './components/TopBar';
 import { RegimeStrip } from './components/RegimeStrip';
 import { LockedPlansBar } from './components/LockedPlansBar';
@@ -110,19 +111,10 @@ export function App() {
       setIsScanning(true);
       setError(null);
       try {
-        const qs = new URLSearchParams({
-          limit: String(universeLimit),
-          minVolumeM: String(minVolumeM),
-          ...(force ? { force: '1' } : {}),
-        });
-        const res = await fetch(`/api/scan?${qs.toString()}`, {
-          signal: controller.signal,
-        });
-        if (!res.ok) {
-          const body = await res.json().catch(() => ({}));
-          throw new Error(body.error || `Gagal menghubungi API scanner (HTTP ${res.status})`);
-        }
-        const json = (await res.json()) as ScanResponse;
+        const json = await fetchMarketScan(
+          { limit: universeLimit, minVolumeM, forceRefresh: force },
+          controller.signal,
+        );
         if (seq !== scanSeqRef.current) return;
         setScanData(json);
         // Update triggeredAt on locked plans whenever live price enters or crosses their limit entry zone

@@ -123,7 +123,7 @@ export function RegimeStrip({ data, isScanning }: RegimeStripProps) {
               BTC &amp; Funding
             </span>
             <span className="num hidden text-[10px] text-slate-500 sm:inline">
-              API {data.usedWeight1m ?? '—'}/2400
+              {data.usedWeight1m !== null ? `API ${data.usedWeight1m}/2400` : 'Direct Binance'}
             </span>
           </div>
           <div className="mt-1.5 flex flex-wrap items-center gap-1">

@@ -63,6 +63,12 @@ Pair tidak bisa masuk grade **Prime (`A+` / `A`)** jika melanggar gerbang kualit
 - **iPhone / iPad (Safari):** Buka halaman di Safari → ketuk **Share** → **Add to Home Screen**.
 - **Android (Chrome):** Jika diakses via HTTPS (mis. Tailscale / Cloudflare Tunnel / domain sendiri), tombol **Install** akan muncul otomatis sebagai aplikasi PWA penuh. Pada IP LAN HTTP lokal (`http://192.168.x.x:4150`), gunakan menu **⋮ → Tambahkan ke layar utama**.
 
+## Deploy Statis (Netlify / Vercel / Cloudflare Pages)
+
+NYNM mendukung **mode hybrid otomatis**:
+- Saat dijalankan di PC/LAN lokal (`npm start` / `npm run dev`), aplikasi memakai backend Express lokal (`/api/scan`, `/api/pair/:symbol/chart`).
+- Saat di-deploy ke host statis HTTPS seperti **Netlify** (konfigurasi siap pakai di `netlify.toml`), aplikasi otomatis menjalankan seluruh mesin analitik 6 pilar langsung dari browser ke API publik `fapi.binance.com` (CORS *simple request*, tanpa *serverless timeout*, tanpa geo-block US, sekaligus mengaktifkan PWA penuh HTTPS di Android & iOS).
+
 ## Verifikasi & Pengujian
 
 ```powershell

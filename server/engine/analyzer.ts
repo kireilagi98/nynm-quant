@@ -23,7 +23,7 @@ import type {
   SymbolMeta,
   TakerRatioPoint,
   Ticker24h,
-} from '../binance.js';
+} from '../../shared/binanceClient.js';
 import {
   analyzeMarketStructure,
   analyzeOrderbookMicro,

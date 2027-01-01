@@ -1,5 +1,5 @@
 import type { Candle, Direction } from '../../shared/types.js';
-import type { DepthSnapshot } from '../binance.js';
+import type { DepthSnapshot } from '../../shared/binanceClient.js';
 
 export function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));

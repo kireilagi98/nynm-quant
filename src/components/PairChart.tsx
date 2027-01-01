@@ -16,6 +16,7 @@ import type {
   PairDetailChartResponse,
 } from '../../shared/types';
 import { formatLocalClock } from '../utils/format';
+import { fetchPairChart } from '../services/dataClient';
 
 interface PairChartProps {
   pair: PairAnalysis;
@@ -47,16 +48,7 @@ export function PairChart({ pair, activeLockedPlan }: PairChartProps) {
     setError(null);
     setChartData((prev) => (prev?.symbol === pair.symbol ? prev : null));
 
-    fetch(`/api/pair/${encodeURIComponent(pair.symbol)}/chart`, {
-      signal: controller.signal,
-    })
-      .then(async (res) => {
-        if (!res.ok) {
-          const body = await res.json().catch(() => ({}));
-          throw new Error(body.error || `HTTP ${res.status}`);
-        }
-        return (await res.json()) as PairDetailChartResponse;
-      })
+    fetchPairChart(pair.symbol, controller.signal)
       .then((json) => {
         if (active) {
           setChartData(json);
