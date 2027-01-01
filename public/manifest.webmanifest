@@ -1,0 +1,68 @@
+{
+  "id": "/",
+  "name": "NYNM Quant — Binance Futures M15 Scanner",
+  "short_name": "NYNM Quant",
+  "description": "Scanner kuantitatif Binance USD-M Futures M15 dengan analisa 6 pilar, 6 quality gates, chart M15 + CVD, dan kalkulator risiko tanpa emosi.",
+  "lang": "id",
+  "start_url": "/?source=pwa",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0F131A",
+  "theme_color": "#0F131A",
+  "categories": ["finance", "utilities"],
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Setup Prime (A+/A)",
+      "short_name": "Prime A+/A",
+      "description": "Buka scanner langsung terfilter ke setup Grade A+/A",
+      "url": "/?source=pwa&grade=PRIME",
+      "icons": [
+        {
+          "src": "/icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Semua Pair M15",
+      "short_name": "Semua Pair",
+      "description": "Scan seluruh pair Binance Futures likuid di timeframe M15",
+      "url": "/?source=pwa",
+      "icons": [
+        {
+          "src": "/icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,528 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowsClockwise,
+  ChartLineUp,
+  DeviceMobile,
+  ListBullets,
+  WarningCircle,
+  WifiSlash,
+  X,
+} from '@phosphor-icons/react';
+import type { LockedTradePlan, PairAnalysis, ScanResponse } from '../shared/types';
+import { usePwa } from './hooks/usePwa';
+import { TopBar } from './components/TopBar';
+import { RegimeStrip } from './components/RegimeStrip';
+import { LockedPlansBar } from './components/LockedPlansBar';
+import { ScannerTable } from './components/ScannerTable';
+import { AnalystDrawer } from './components/AnalystDrawer';
+
+function readStoredLockedPlans(): Record<string, LockedTradePlan> {
+  try {
+    const raw = localStorage.getItem('nynm_locked_plans_v1');
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, LockedTradePlan>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function readStoredNumber(key: string, fallback: number): number {
+  try {
+    const raw = localStorage.getItem(key);
+    const parsed = raw ? Number(raw) : NaN;
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function readStoredRiskMode(): 'USD' | 'PCT' {
+  try {
+    const raw = localStorage.getItem('nynm_risk_mode');
+    return raw === 'PCT' ? 'PCT' : 'USD';
+  } catch {
+    return 'USD';
+  }
+}
+
+export function App() {
+  const [scanData, setScanData] = useState<ScanResponse | null>(null);
+  const [selectedSymbol, setSelectedSymbol] = useState<string | null>(null);
+  const [visibleSymbols, setVisibleSymbols] = useState<string[]>([]);
+  const [mobileView, setMobileView] = useState<'SCANNER' | 'ANALYST'>('SCANNER');
+  const [isScanning, setIsScanning] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [installGuideOpen, setInstallGuideOpen] = useState(false);
+  const pwa = usePwa();
+
+  const [universeLimit, setUniverseLimit] = useState<number>(30);
+  const [minVolumeM, setMinVolumeM] = useState<number>(25);
+  const [autoRefreshSec, setAutoRefreshSec] = useState<number>(120);
+  const [nextRefreshIn, setNextRefreshIn] = useState<number | null>(null);
+
+  const scanSeqRef = useRef(0);
+  const scanAbortRef = useRef<AbortController | null>(null);
+  const autoRefreshRef = useRef(autoRefreshSec);
+  autoRefreshRef.current = autoRefreshSec;
+
+  const [riskMode, setRiskMode] = useState<'USD' | 'PCT'>(() => readStoredRiskMode());
+  const [riskFixedUsd, setRiskFixedUsd] = useState<number>(() =>
+    readStoredNumber('nynm_risk_usd', 10),
+  );
+  const [equityUsdt, setEquityUsdt] = useState<number>(() =>
+    readStoredNumber('nynm_equity_usdt', 1000),
+  );
+  const [riskPct, setRiskPct] = useState<number>(() => readStoredNumber('nynm_risk_pct', 1));
+  const [leverage, setLeverage] = useState<number>(() => readStoredNumber('nynm_leverage', 5));
+  const [lockedPlans, setLockedPlans] = useState<Record<string, LockedTradePlan>>(() =>
+    readStoredLockedPlans(),
+  );
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('nynm_locked_plans_v1', JSON.stringify(lockedPlans));
+    } catch {
+      // ignore storage errors
+    }
+  }, [lockedPlans]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('nynm_risk_mode', riskMode);
+      localStorage.setItem('nynm_risk_usd', String(riskFixedUsd));
+      localStorage.setItem('nynm_equity_usdt', String(equityUsdt));
+      localStorage.setItem('nynm_risk_pct', String(riskPct));
+      localStorage.setItem('nynm_leverage', String(leverage));
+    } catch {
+      // ignore storage errors
+    }
+  }, [riskMode, riskFixedUsd, equityUsdt, riskPct, leverage]);
+
+  const runScan = useCallback(
+    async (force = false) => {
+      const seq = ++scanSeqRef.current;
+      scanAbortRef.current?.abort();
+      const controller = new AbortController();
+      scanAbortRef.current = controller;
+
+      setIsScanning(true);
+      setError(null);
+      try {
+        const qs = new URLSearchParams({
+          limit: String(universeLimit),
+          minVolumeM: String(minVolumeM),
+          ...(force ? { force: '1' } : {}),
+        });
+        const res = await fetch(`/api/scan?${qs.toString()}`, {
+          signal: controller.signal,
+        });
+        if (!res.ok) {
+          const body = await res.json().catch(() => ({}));
+          throw new Error(body.error || `Gagal menghubungi API scanner (HTTP ${res.status})`);
+        }
+        const json = (await res.json()) as ScanResponse;
+        if (seq !== scanSeqRef.current) return;
+        setScanData(json);
+        // Update triggeredAt on locked plans whenever live price enters or crosses their limit entry zone
+        setLockedPlans((prev) => {
+          const symbols = Object.keys(prev);
+          if (symbols.length === 0) return prev;
+          let changed = false;
+          const next = { ...prev };
+          for (const sym of symbols) {
+            const lp = prev[sym];
+            if (lp.triggeredAt) continue;
+            const livePair = json.pairs.find((p) => p.symbol === sym);
+            if (!livePair) continue;
+            const hitEntry =
+              lp.direction === 'LONG'
+                ? livePair.markPrice <= lp.entryZoneHigh
+                : livePair.markPrice >= lp.entryZoneLow;
+            if (hitEntry) {
+              next[sym] = { ...lp, triggeredAt: Date.now() };
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+        setSelectedSymbol((prev) => {
+          if (prev && json.pairs.some((p) => p.symbol === prev)) return prev;
+          return json.pairs[0]?.symbol ?? null;
+        });
+        if (autoRefreshRef.current > 0) {
+          setNextRefreshIn(autoRefreshRef.current);
+        }
+      } catch (err) {
+        if ((err as Error)?.name === 'AbortError' || seq !== scanSeqRef.current) return;
+        setError(err instanceof Error ? err.message : 'Terjadi kesalahan saat scanning Binance.');
+      } finally {
+        if (seq === scanSeqRef.current) {
+          setIsScanning(false);
+        }
+      }
+    },
+    [universeLimit, minVolumeM],
+  );
+
+  useEffect(() => {
+    void runScan(false);
+    return () => {
+      scanAbortRef.current?.abort();
+    };
+  }, [runScan]);
+
+  useEffect(() => {
+    if (autoRefreshSec <= 0) {
+      setNextRefreshIn(null);
+      return;
+    }
+    setNextRefreshIn(autoRefreshSec);
+    const id = window.setInterval(() => {
+      setNextRefreshIn((prev) => {
+        if (prev === null) return autoRefreshSec;
+        return prev > 0 ? prev - 1 : 0;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [autoRefreshSec]);
+
+  useEffect(() => {
+    if (autoRefreshSec > 0 && nextRefreshIn === 0 && !isScanning) {
+      setNextRefreshIn(autoRefreshSec);
+      void runScan(true);
+    }
+  }, [autoRefreshSec, nextRefreshIn, isScanning, runScan]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const list =
+        visibleSymbols.length > 0 ? visibleSymbols : scanData?.pairs.map((p) => p.symbol) ?? [];
+      if (list.length === 0) return;
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const idx = list.indexOf(selectedSymbol ?? '');
+        const safeIdx = idx === -1 ? 0 : idx;
+        const nextIdx =
+          e.key === 'ArrowDown'
+            ? Math.min(list.length - 1, safeIdx + 1)
+            : Math.max(0, safeIdx - 1);
+        setSelectedSymbol(list[nextIdx]);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [visibleSymbols, scanData, selectedSymbol]);
+
+  const selectedPair =
+    scanData?.pairs.find((p) => p.symbol === selectedSymbol) ?? scanData?.pairs[0] ?? null;
+
+  const pairsBySymbol = useMemo(() => {
+    const map = new Map<string, PairAnalysis>();
+    for (const p of scanData?.pairs ?? []) map.set(p.symbol, p);
+    return map;
+  }, [scanData]);
+
+  const lockedPlansList = useMemo(
+    () => Object.values(lockedPlans).sort((a, b) => b.lockedAt - a.lockedAt),
+    [lockedPlans],
+  );
+
+  const lockedSymbolsSet = useMemo(() => new Set(Object.keys(lockedPlans)), [lockedPlans]);
+
+  const handleLockPlan = (plan: LockedTradePlan) => {
+    setLockedPlans((prev) => ({ ...prev, [plan.symbol]: plan }));
+  };
+
+  const handleUnlockPlan = (symbol: string) => {
+    setLockedPlans((prev) => {
+      if (!(symbol in prev)) return prev;
+      const next = { ...prev };
+      delete next[symbol];
+      return next;
+    });
+  };
+
+  // Dynamic browser tab title paired with custom favicon.svg
+  useEffect(() => {
+    if (selectedPair) {
+      document.title = `NYNM · ${selectedPair.baseAsset} (${selectedPair.grade}) | M15 Scanner`;
+    } else {
+      document.title = 'NYNM Quant — Binance Futures M15 Scanner';
+    }
+  }, [selectedPair?.baseAsset, selectedPair?.grade]);
+
+  const handleSelectSymbol = (symbol: string) => {
+    setSelectedSymbol(symbol);
+    // On mobile/tablet (< xl), tapping a pair opens the Analyst view cleanly
+    if (window.innerWidth < 1280) {
+      setMobileView('ANALYST');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => {
+      setToast((curr) => (curr === msg ? null : curr));
+    }, 2800);
+  };
+
+  const handleInstallClick = async () => {
+    if (pwa.canInstallNative) {
+      const outcome = await pwa.promptInstall();
+      if (outcome === 'accepted') {
+        showToast('NYNM Quant berhasil dipasang sebagai aplikasi!');
+      }
+      return;
+    }
+    setInstallGuideOpen(true);
+  };
+
+  const showInstallButton =
+    !pwa.isStandalone && (pwa.canInstallNative || pwa.isIos || pwa.isInsecureLan);
+
+  return (
+    <div className="min-h-[100dvh] bg-[#0F131A] text-[#E6EDF6]">
+      <TopBar
+        btcContext={scanData?.btcContext ?? null}
+        universeLimit={universeLimit}
+        minVolumeM={minVolumeM}
+        autoRefreshSec={autoRefreshSec}
+        nextRefreshIn={nextRefreshIn}
+        isScanning={isScanning}
+        showInstallButton={showInstallButton}
+        onChangeUniverseLimit={setUniverseLimit}
+        onChangeMinVolumeM={setMinVolumeM}
+        onChangeAutoRefresh={setAutoRefreshSec}
+        onScanNow={() => void runScan(true)}
+        onInstallClick={() => void handleInstallClick()}
+      />
+
+      <main className="mx-auto max-w-[1680px] space-y-3 px-3 py-3 sm:space-y-3.5 sm:px-4 sm:py-3.5">
+        {pwa.isOffline && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/30 bg-amber-400/10 px-4 py-2.5 text-xs text-amber-100">
+            <div className="flex items-center gap-2">
+              <WifiSlash size={16} weight="bold" className="shrink-0 text-amber-300" />
+              <span>
+                Mode Offline — data live Binance dijeda. Plan Terkunci &amp; kalkulator posisi tetap
+                tersedia secara lokal.
+              </span>
+            </div>
+          </div>
+        )}
+        {error && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-400/30 bg-rose-400/10 px-4 py-3 text-xs text-rose-100">
+            <div className="flex items-center gap-2">
+              <WarningCircle size={18} weight="fill" className="shrink-0 text-rose-300" />
+              <span>{error}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void runScan(true)}
+              className="cursor-pointer rounded-lg border border-rose-300/30 bg-rose-400/15 px-3 py-1.5 font-semibold text-rose-100 hover:bg-rose-400/25"
+            >
+              Coba Scan Ulang
+            </button>
+          </div>
+        )}
+
+        <RegimeStrip data={scanData} isScanning={isScanning} />
+
+        <LockedPlansBar
+          plans={lockedPlansList}
+          pairsBySymbol={pairsBySymbol}
+          selectedSymbol={selectedPair?.symbol ?? null}
+          onSelectSymbol={handleSelectSymbol}
+          onUnlock={handleUnlockPlan}
+        />
+
+        {/* Mobile & Tablet (< xl) View Switcher so users never scroll past 30 pairs to inspect charts */}
+        <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-white/[0.07] bg-[#151B24] p-1 xl:hidden">
+          <button
+            type="button"
+            onClick={() => setMobileView('SCANNER')}
+            className={`inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition ${
+              mobileView === 'SCANNER'
+                ? 'bg-teal-400/16 text-teal-200 shadow-sm'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <ListBullets size={15} weight="bold" />
+            <span>Scanner ({scanData?.pairs.length ?? 0})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setMobileView('ANALYST')}
+            className={`inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition ${
+              mobileView === 'ANALYST'
+                ? 'bg-teal-400/16 text-teal-200 shadow-sm'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <ChartLineUp size={15} weight="bold" />
+            <span className="truncate">
+              {selectedPair ? `Analisa · ${selectedPair.baseAsset}` : 'Analisa Pair'}
+            </span>
+          </button>
+        </div>
+
+        {/* Main Dual-Pane Workbench: Mobile switches cleanly; Desktop xl+ shows sticky side-by-side */}
+        <div className="grid grid-cols-1 items-start gap-3.5 xl:grid-cols-12">
+          <div
+            className={`${
+              mobileView === 'SCANNER' ? 'block' : 'hidden'
+            } xl:sticky xl:top-[68px] xl:col-span-7 xl:block xl:h-[calc(100dvh-84px)]`}
+          >
+            <ScannerTable
+              pairs={scanData?.pairs ?? []}
+              selectedSymbol={selectedPair?.symbol ?? null}
+              lockedSymbols={lockedSymbolsSet}
+              isLoading={isScanning}
+              onSelectSymbol={handleSelectSymbol}
+              onVisibleSymbolsChange={setVisibleSymbols}
+            />
+          </div>
+
+          <div
+            className={`${
+              mobileView === 'ANALYST' ? 'block' : 'hidden'
+            } xl:sticky xl:top-[68px] xl:col-span-5 xl:block xl:h-[calc(100dvh-84px)]`}
+          >
+            <AnalystDrawer
+              pair={selectedPair}
+              lockedPlan={selectedPair ? lockedPlans[selectedPair.symbol] ?? null : null}
+              riskMode={riskMode}
+              riskFixedUsd={riskFixedUsd}
+              equityUsdt={equityUsdt}
+              riskPct={riskPct}
+              leverage={leverage}
+              onChangeRiskMode={setRiskMode}
+              onChangeRiskFixedUsd={setRiskFixedUsd}
+              onChangeEquity={setEquityUsdt}
+              onChangeRiskPct={setRiskPct}
+              onChangeLeverage={setLeverage}
+              onLockPlan={handleLockPlan}
+              onUnlockPlan={handleUnlockPlan}
+              onCopySuccess={showToast}
+              onBackToScanner={() => setMobileView('SCANNER')}
+            />
+          </div>
+        </div>
+
+        <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-3 pb-6 text-[11px] text-slate-500">
+          <span>
+            Live data: Binance USD-M Futures Public API (Closed-candle M15/H1/H4 + Orderbook + OI + Taker Flow).
+          </span>
+          <span>
+            Analitik &amp; disiplin risiko — tanpa eksekusi otomatis. Desktop: gunakan ↑/↓ untuk navigasi pair.
+          </span>
+        </footer>
+      </main>
+
+      {pwa.updateAvailable && (
+        <div className="fixed bottom-4 left-4 z-50 flex items-center gap-3 rounded-xl border border-teal-400/35 bg-[#161F2D] px-4 py-2.5 text-xs text-slate-100 shadow-2xl">
+          <span>Versi baru NYNM Quant tersedia.</span>
+          <button
+            type="button"
+            onClick={pwa.applyUpdate}
+            className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-teal-400 px-2.5 py-1 font-semibold text-[#081519] hover:bg-teal-300"
+          >
+            <ArrowsClockwise size={13} weight="bold" />
+            Perbarui
+          </button>
+        </div>
+      )}
+
+      {installGuideOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Panduan Install Aplikasi NYNM Quant"
+          onClick={() => setInstallGuideOpen(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="surface-card w-full max-w-md rounded-2xl p-5 text-xs text-slate-200 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <img
+                  src="/icons/icon-192.png"
+                  alt="NYNM Quant"
+                  className="h-9 w-9 rounded-xl shadow"
+                />
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-100">Install NYNM Quant (PWA)</h3>
+                  <p className="text-[11px] text-slate-400">
+                    Buka layar penuh seperti aplikasi native
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInstallGuideOpen(false)}
+                aria-label="Tutup panduan install"
+                className="cursor-pointer rounded-lg p-1 text-slate-400 hover:bg-white/[0.06] hover:text-slate-100"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {pwa.isIos ? (
+              <ol className="mt-4 space-y-2 rounded-xl border border-white/[0.06] bg-[#11161F] p-3.5 text-slate-300">
+                <li>1. Buka halaman ini di <strong>Safari</strong>.</li>
+                <li>
+                  2. Ketuk tombol <strong>Bagikan (Share)</strong> di bilah bawah Safari.
+                </li>
+                <li>
+                  3. Pilih <strong>Tambah ke Layar Utama (Add to Home Screen)</strong> lalu ketuk{' '}
+                  <strong>Tambah</strong>.
+                </li>
+              </ol>
+            ) : (
+              <div className="mt-4 space-y-2.5 rounded-xl border border-white/[0.06] bg-[#11161F] p-3.5 text-slate-300">
+                <div className="flex items-center gap-1.5 font-semibold text-teal-200">
+                  <DeviceMobile size={15} />
+                  <span>Akses LAN Wi-Fi ({window.location.host})</span>
+                </div>
+                <p className="leading-relaxed text-slate-300">
+                  Pada alamat IP lokal tanpa HTTPS, Chrome Android tetap mendukung pintasan layar
+                  utama lewat menu titik tiga <strong>⋮ → Tambahkan ke layar utama</strong>.
+                </p>
+                <p className="leading-relaxed text-slate-400">
+                  Untuk mode PWA penuh (Service Worker + offline cache) di HP, gunakan HTTPS (seperti
+                  Tailscale / Cloudflare Tunnel) atau buka di PC lewat{' '}
+                  <code className="text-teal-300">http://127.0.0.1:4150</code>.
+                </p>
+              </div>
+            )}
+
+            <div className="mt-4 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setInstallGuideOpen(false)}
+                className="cursor-pointer rounded-lg border border-teal-400/35 bg-teal-400/15 px-3.5 py-1.5 font-semibold text-teal-200 hover:bg-teal-400/25"
+              >
+                Mengerti
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {toast && (
+        <div className="fixed right-4 bottom-4 z-50 rounded-xl border border-teal-400/35 bg-[#18212E] px-4 py-2.5 text-xs font-medium text-teal-200 shadow-xl">
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default App;
