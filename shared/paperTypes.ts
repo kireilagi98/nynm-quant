@@ -58,6 +58,7 @@ export interface PaperOrder {
   pricePrecision: number;
   lastMarkPrice: number;
   createdAt: number;
+  lastUpdatedAt?: number;
   expiresAt: number;
 }
 
@@ -165,6 +166,7 @@ export interface LiveQuoteFallback {
   markPrice: number;
   fundingRate: number;
   spreadBps?: number;
+  fetchedAt?: number;
   latestBar?: {
     openTime: number;
     high: number;

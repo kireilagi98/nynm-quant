@@ -150,7 +150,7 @@ export function useBinanceMarkStream(
             socket.close();
             return;
           }
-          reconnectAttempt = 0;
+          // Do NOT reset reconnectAttempt here — wait until real data arrives in onmessage so silent sockets still escalate backoff
           lastMessageAt = Date.now();
         };
 
@@ -162,6 +162,7 @@ export function useBinanceMarkStream(
             if (!d || typeof d.s !== 'string') return;
             const markPrice = Number(d.p);
             if (!Number.isFinite(markPrice) || markPrice <= 0) return;
+            reconnectAttempt = 0;
             lastMessageAt = Date.now();
             const parsedFunding = d.r !== undefined ? Number(d.r) : undefined;
             pendingTicks.set(d.s.toUpperCase(), {
@@ -204,7 +205,28 @@ export function useBinanceMarkStream(
       }
     };
 
+    const handleOffline = () => {
+      if (disposed) return;
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (ws) {
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+      }
+      setStatus((prev) => ({
+        state: 'RECONNECTING',
+        symbolCount: activeSymbols.length,
+        lastTickAt: prev.lastTickAt,
+      }));
+    };
+
     window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
 
     // Debounce initial open slightly so rapid multi-order batches share 1 clean connection
     connectTimer = window.setTimeout(() => {
@@ -215,6 +237,7 @@ export function useBinanceMarkStream(
     return () => {
       disposed = true;
       window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
       window.clearInterval(flushTimer);
       if (connectTimer !== null) window.clearTimeout(connectTimer);
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);

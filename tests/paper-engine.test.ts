@@ -287,10 +287,16 @@ describe('NYNM Paper Trading & Backtest Engine', () => {
     expect(computeAccountMetrics(acc).availableBalance).toBeCloseTo(150, 6);
 
     // Place again, fill via tick, then manual close
-    const placed2 = placeLimitOrder(acc, makeMockPair(), 'MANUAL', 20_000);
+    const placed2 = placeLimitOrder(acc, makeMockPair({ analyzedAt: 20_000 }), 'MANUAL', 20_000);
     const ticked = processLiveScanTick(
       placed2.account,
-      [makeMockPair({ markPrice: 99.9, latestBar: { openTime: 20_000, high: 100.2, low: 99.9, close: 99.9 } })],
+      [
+        makeMockPair({
+          markPrice: 99.9,
+          analyzedAt: 25_000,
+          latestBar: { openTime: 20_000, high: 100.2, low: 99.9, close: 99.9 },
+        }),
+      ],
       25_000,
     );
     expect(ticked.account.openPositions.length).toBe(1);
@@ -673,5 +679,56 @@ describe('NYNM Paper Trading & Backtest Engine', () => {
       6_000,
     );
     expect(tIdle.changed).toBe(false);
+  });
+
+  it('prevents stale/cached HTTP scan snapshots from overwriting newer 1s WebSocket ticks or causing false SL hits', () => {
+    const acc = createInitialPaperAccount({
+      initialBalance: 150,
+      leverageMode: 'MANUAL',
+      leverage: 10,
+      riskPerTradeUsd: 5,
+    });
+    const t0 = 1_000_000;
+    const placed = placeLimitOrder(acc, makeMockPair({ markPrice: 100.4, analyzedAt: t0 }), 'MANUAL', t0 + 1_000);
+    // Fill at 100.0 via 1s WS tick at t0+5s, then rally to 100.8 at t0+20s
+    const filled = processRealtimePriceTicks(
+      placed.account,
+      new Map([['SOLUSDT', { symbol: 'SOLUSDT', markPrice: 99.95 }]]),
+      t0 + 5_000,
+    );
+    const updated = processRealtimePriceTicks(
+      filled.account,
+      new Map([['SOLUSDT', { symbol: 'SOLUSDT', markPrice: 100.8 }]]),
+      t0 + 20_000,
+    );
+    expect(updated.account.openPositions.length).toBe(1);
+    expect(updated.account.openPositions[0].markPrice).toBe(100.8);
+
+    // Stale HTTP scan started/cached at t0+2s arrives at t0+22s with old price 98.5 (below SL 99.0!)
+    const stalePair = makeMockPair({ markPrice: 98.5, analyzedAt: t0 + 2_000 });
+    const afterStale = processLiveScanTick(
+      updated.account,
+      [stalePair],
+      t0 + 22_000,
+      undefined,
+      undefined,
+      t0 + 2_000,
+    );
+    // Position MUST stay open and keep fresh 100.8 WS markPrice!
+    expect(afterStale.account.openPositions.length).toBe(1);
+    expect(afterStale.account.openPositions[0].markPrice).toBe(100.8);
+
+    // A genuinely NEWER HTTP scan (t0+30s) with price 98.5 DOES trigger SL properly
+    const freshPair = makeMockPair({ markPrice: 98.5, analyzedAt: t0 + 30_000 });
+    const afterFresh = processLiveScanTick(
+      afterStale.account,
+      [freshPair],
+      t0 + 30_000,
+      undefined,
+      undefined,
+      t0 + 30_000,
+    );
+    expect(afterFresh.account.openPositions.length).toBe(0);
+    expect(afterFresh.account.history[0].reason).toBe('SL_HIT');
   });
 });

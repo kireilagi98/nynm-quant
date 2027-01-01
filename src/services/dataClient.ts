@@ -210,6 +210,7 @@ export async function fetchFallbackQuotes(
           symbol: sym,
           markPrice: prem.markPrice,
           fundingRate: prem.lastFundingRate,
+          fetchedAt: Date.now(),
           latestBar,
         });
       }),

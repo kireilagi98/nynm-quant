@@ -217,6 +217,7 @@ export function App() {
 
       setIsScanning(true);
       setError(null);
+      const scanStartedAt = Date.now();
       try {
         const json = await fetchMarketScan(
           { limit: universeLimit, minVolumeM, forceRefresh: force },
@@ -240,13 +241,15 @@ export function App() {
             : undefined;
         if (seq !== scanSeqRef.current) return;
 
-        // Update live Paper Trading desk (fills, SL/TP1/TP2, 8h funding, & Auto A/A+ Pending Limit up to maxPositions)
+        // Guard against stale/cached HTTP responses overwriting fresher 1-second WebSocket ticks
+        const scanSnapshotAt = Math.min(scanStartedAt, json.scannedAt || scanStartedAt);
         const paperTick = processLiveScanTick(
           paperAccountRef.current,
           json.pairs,
           Date.now(),
           undefined,
           fallbackQuotes,
+          scanSnapshotAt,
         );
         paperAccountRef.current = paperTick.account;
         setPaperAccount(paperTick.account);

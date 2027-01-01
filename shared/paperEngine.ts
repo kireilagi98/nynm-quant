@@ -743,6 +743,7 @@ export function placeLimitOrder(
     pricePrecision: pair.pricePrecision,
     lastMarkPrice: pair.markPrice,
     createdAt: now,
+    lastUpdatedAt: now,
     expiresAt: now + ttlMs,
   };
 
@@ -1159,7 +1160,7 @@ export function evaluatePendingOrderAgainstBar(
 
     return {
       walletBalance,
-      pendingOrder: { ...order, lastMarkPrice: bar.close },
+      pendingOrder: { ...order, lastMarkPrice: bar.close, lastUpdatedAt: bar.time },
       openedPosition: null,
       closedRecord: null,
     };
@@ -1387,6 +1388,7 @@ export function processLiveScanTick(
   now = Date.now(),
   minAutoGrade?: BacktestMinGrade,
   fallbackQuotes?: Map<string, LiveQuoteFallback>,
+  snapshotTime?: number,
 ): { account: PaperAccountState; events: string[] } {
   const bySymbol = new Map<string, PairAnalysis>();
   for (const p of pairs) bySymbol.set(p.symbol, p);
@@ -1398,10 +1400,21 @@ export function processLiveScanTick(
   let nextHistory = [...account.history];
   const nextCooldown = { ...account.symbolCooldownUntil };
 
-  // STRICT post-timestamp bar range: ONLY include candle high/low if candle opened STRICTLY AFTER refTime (no phantom pre-order wicks!)
+  // STRICT post-timestamp bar range + stale-HTTP guard:
+  // 1) Never overwrite newer 1s WebSocket ticks with an older cached/in-flight HTTP scan snapshot
+  // 2) Only include M15 candle high/low if candle opened STRICTLY AFTER refTime (no phantom pre-order wicks!)
   const resolveLiveBar = (symbol: string, refTime: number): PriceBar | null => {
     const live = bySymbol.get(symbol);
     if (live) {
+      const effectiveSnap =
+        snapshotTime !== undefined
+          ? Math.min(snapshotTime, live.analyzedAt > 0 ? live.analyzedAt : snapshotTime)
+          : live.analyzedAt > 0 && Math.abs(now - live.analyzedAt) <= 60_000
+            ? live.analyzedAt
+            : now;
+      if (effectiveSnap < refTime) {
+        return null;
+      }
       const lb = live.latestBar;
       if (lb && lb.openTime >= refTime) {
         return {
@@ -1423,6 +1436,9 @@ export function processLiveScanTick(
 
     const fb = fallbackQuotes?.get(symbol);
     if (fb && fb.markPrice > 0) {
+      if (fb.fetchedAt !== undefined && fb.fetchedAt < refTime) {
+        return null;
+      }
       const lb = fb.latestBar;
       if (lb && lb.openTime >= refTime) {
         return {
@@ -1470,7 +1486,8 @@ export function processLiveScanTick(
 
   // 2. Update pending limit orders
   for (const ord of account.pendingOrders) {
-    const bar = resolveLiveBar(ord.symbol, ord.createdAt);
+    const ordRefTime = Math.max(ord.createdAt, ord.lastUpdatedAt ?? 0);
+    const bar = resolveLiveBar(ord.symbol, ordRefTime);
     if (!bar) {
       if (now >= ord.expiresAt) {
         const exp = evaluatePendingOrderAgainstBar(

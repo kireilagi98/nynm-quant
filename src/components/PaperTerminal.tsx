@@ -457,7 +457,9 @@ export function PaperTerminal({
   // Historical Backtest state
   const [btDays, setBtDays] = useState<3 | 5 | 7>(5);
   const [btUniverse, setBtUniverse] = useState<8 | 12 | 16>(16);
-  const [btMinGrade, setBtMinGrade] = useState<BacktestMinGrade>('A');
+  const [btMinGrade, setBtMinGrade] = useState<BacktestMinGrade>(
+    () => account.config.autoMinGrade,
+  );
   const [btRunning, setBtRunning] = useState(false);
   const [btProgress, setBtProgress] = useState<BacktestProgress | null>(null);
   const [btResult, setBtResult] = useState<BacktestResult | null>(null);
@@ -577,10 +579,15 @@ export function PaperTerminal({
 
   const commitMaxPosDraft = () => {
     const parsed = Math.round(Number(maxPosDraft));
-    const clamped = Number.isFinite(parsed) && parsed >= 1 ? Math.min(30, parsed) : 3;
+    const clamped = Number.isFinite(parsed) && parsed >= 1 ? Math.min(30, parsed) : 10;
     setMaxPosDraft(String(clamped));
     onUpdateConfig({ maxPositions: clamped });
   };
+
+  const resetTargetBalance =
+    Number(balDraft) >= 10 && Number.isFinite(Number(balDraft))
+      ? Math.min(1_000_000, Number(balDraft))
+      : account.config.initialBalance;
 
   return (
     <section className="surface-card overflow-hidden rounded-xl">
@@ -686,12 +693,12 @@ export function PaperTerminal({
                 <button
                   type="button"
                   onClick={() => {
-                    onResetAccount(Number(balDraft) >= 10 ? Number(balDraft) : 150);
+                    onResetAccount(resetTargetBalance);
                     setConfirmReset(false);
                   }}
                   className="cursor-pointer rounded-lg border border-rose-400/45 bg-rose-500/20 px-2.5 py-1 text-[11px] font-semibold text-rose-100 hover:bg-rose-500/30"
                 >
-                  Yakin Reset ${account.config.initialBalance}?
+                  Yakin Reset ${resetTargetBalance}?
                 </button>
                 <button
                   type="button"
@@ -1150,7 +1157,8 @@ export function PaperTerminal({
                 <div className="space-y-2.5 md:hidden">
                   {account.openPositions.map((pos) => {
                     const upnl = computePositionUnrealizedPnl(pos);
-                    const totalLivePnl = upnl + pos.realizedPartialPnl - pos.entryFeePaid;
+                    const totalLivePnl =
+                      upnl + pos.realizedPartialPnl + (pos.fundingPnlUsd ?? 0) - pos.entryFeePaid;
                     const roePct = pos.marginUsd > 0 ? (upnl / pos.marginUsd) * 100 : 0;
                     const remainingNotional = pos.remainingQty * pos.markPrice;
                     return (
@@ -1400,7 +1408,9 @@ export function PaperTerminal({
                       ord.lastMarkPrice > 0
                         ? ((ord.limitPrice - ord.lastMarkPrice) / ord.lastMarkPrice) * 100
                         : 0;
-                    const remMin = Math.max(0, Math.round((ord.expiresAt - nowTick) / 60_000));
+                    const remMs = ord.expiresAt - nowTick;
+                    const remLabel =
+                      remMs <= 0 ? 'Segera' : remMs < 60_000 ? '<1m' : `${Math.ceil(remMs / 60_000)}m`;
                     return (
                       <div
                         key={ord.id}
@@ -1423,7 +1433,7 @@ export function PaperTerminal({
                               LIMIT {ord.direction} {ord.leverage}x
                             </span>
                           </button>
-                          <span className="num text-[10px] text-slate-400">TTL {remMin}m</span>
+                          <span className="num text-[10px] text-slate-400">TTL {remLabel}</span>
                         </div>
                         <div className="mt-2 grid grid-cols-2 gap-2 text-[11px]">
                           <div>
@@ -1480,7 +1490,9 @@ export function PaperTerminal({
                           ord.lastMarkPrice > 0
                             ? ((ord.limitPrice - ord.lastMarkPrice) / ord.lastMarkPrice) * 100
                             : 0;
-                        const remMin = Math.max(0, Math.round((ord.expiresAt - nowTick) / 60_000));
+                        const remMs = ord.expiresAt - nowTick;
+                        const remLabel =
+                          remMs <= 0 ? 'Segera' : remMs < 60_000 ? '<1m lagi' : `${Math.ceil(remMs / 60_000)}m lagi`;
                         return (
                           <tr key={ord.id} className="hover:bg-white/[0.02]">
                             <td className="num whitespace-nowrap px-3 py-2.5 text-[11px] text-slate-400">
@@ -1545,7 +1557,7 @@ export function PaperTerminal({
                               </div>
                             </td>
                             <td className="num whitespace-nowrap px-2.5 py-2.5 text-right text-[11px] text-slate-400">
-                              {remMin}m lagi
+                              {remLabel}
                             </td>
                             <td className="whitespace-nowrap px-3 py-2.5 text-right">
                               <button
@@ -1691,7 +1703,7 @@ export function PaperTerminal({
                       : `leverage ${account.config.leverage}x`}
                   </strong>
                   , maksimal <strong>{account.config.maxPositions} posisi</strong>, otomatis pasang
-                  Pending Limit Order + TP1 (50% &amp; BE) + TP2 + SL tanpa *future leakage*.
+                  Pending Limit Order + TP1 (50% &amp; BE) + TP2 + SL tanpa <em>future leakage</em>.
                 </p>
               </div>
             )}
