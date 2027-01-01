@@ -16,6 +16,7 @@ import {
   Warning,
 } from '@phosphor-icons/react';
 import type { LockedTradePlan, PairAnalysis } from '../../shared/types';
+import type { AutoEntryStatus } from '../../shared/paperEngine';
 import {
   directionBadgeClass,
   formatCompactUsd,
@@ -48,6 +49,7 @@ interface AnalystDrawerProps {
   onUnlockPlan: (symbol: string) => void;
   onPlacePaperOrder?: (pair: PairAnalysis) => void;
   hasPaperPositionOrOrder?: boolean;
+  autoEntryStatus?: AutoEntryStatus | null;
   onCopySuccess: (msg: string) => void;
   onBackToScanner?: () => void;
 }
@@ -78,6 +80,7 @@ export function AnalystDrawer({
   onUnlockPlan,
   onPlacePaperOrder,
   hasPaperPositionOrOrder,
+  autoEntryStatus,
   onCopySuccess,
   onBackToScanner,
 }: AnalystDrawerProps) {
@@ -377,6 +380,40 @@ export function AnalystDrawer({
         {/* TAB 1: MECHANICAL TRADE PLAN + POSITION SIZING + CHECKLIST */}
         {tab === 'PLAN' && (
           <div className="space-y-3">
+            {/* Live Auto-Entry Paper Trading Status Banner (shows exact reason if skipped/waiting) */}
+            {autoEntryStatus && (
+              <div
+                className={`flex items-start gap-2 rounded-xl border px-3 py-2 text-[11px] leading-relaxed ${
+                  autoEntryStatus.kind === 'OPEN'
+                    ? 'border-emerald-400/30 bg-emerald-400/[0.08] text-emerald-100'
+                    : autoEntryStatus.kind === 'PENDING'
+                      ? 'border-sky-400/30 bg-sky-400/[0.08] text-sky-100'
+                      : autoEntryStatus.kind === 'ELIGIBLE'
+                        ? 'border-teal-400/30 bg-teal-400/[0.08] text-teal-100'
+                        : autoEntryStatus.kind === 'WAIT'
+                          ? 'border-amber-400/30 bg-amber-400/[0.08] text-amber-100'
+                          : 'border-white/[0.08] bg-[#121720] text-slate-300'
+                }`}
+              >
+                <span
+                  className={`num mt-0.5 shrink-0 rounded border px-1.5 py-0 text-[10px] font-semibold ${
+                    autoEntryStatus.kind === 'OPEN'
+                      ? 'border-emerald-400/40 bg-emerald-400/15 text-emerald-200'
+                      : autoEntryStatus.kind === 'PENDING'
+                        ? 'border-sky-400/40 bg-sky-400/15 text-sky-200'
+                        : autoEntryStatus.kind === 'ELIGIBLE'
+                          ? 'border-teal-400/40 bg-teal-400/15 text-teal-200'
+                          : autoEntryStatus.kind === 'WAIT'
+                            ? 'border-amber-400/35 bg-amber-400/15 text-amber-200'
+                            : 'border-white/10 bg-white/[0.05] text-slate-300'
+                  }`}
+                >
+                  {autoEntryStatus.kind === 'SKIP' ? `⊘ ${autoEntryStatus.label}` : autoEntryStatus.label}
+                </span>
+                <span className="text-[11px] opacity-90">{autoEntryStatus.detail}</span>
+              </div>
+            )}
+
             {/* Active Locked Plan Banner (frozen Entry/SL/TP tracker) */}
             {lockedPlan && lockedStatus && (
               <div className="rounded-xl border border-teal-400/30 bg-teal-400/[0.08] p-3">

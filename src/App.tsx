@@ -14,6 +14,7 @@ import {
   cancelPendingOrder,
   closePositionMarket,
   createInitialPaperAccount,
+  getAutoEntryStatus,
   placeLimitOrder,
   processLiveScanTick,
   sanitizePaperConfig,
@@ -415,6 +416,11 @@ export function App() {
         paperAccount.pendingOrders.some((o) => o.symbol === selectedPair.symbol)),
   );
 
+  const selectedAutoEntryStatus = useMemo(
+    () => (selectedPair ? getAutoEntryStatus(selectedPair, paperAccount) : null),
+    [selectedPair, paperAccount],
+  );
+
   const handleInstallClick = async () => {
     if (pwa.canInstallNative) {
       const outcome = await pwa.promptInstall();
@@ -525,6 +531,7 @@ export function App() {
               pairs={scanData?.pairs ?? []}
               selectedSymbol={selectedPair?.symbol ?? null}
               lockedSymbols={lockedSymbolsSet}
+              paperAccount={paperAccount}
               isLoading={isScanning}
               onSelectSymbol={handleSelectSymbol}
               onVisibleSymbolsChange={setVisibleSymbols}
@@ -553,6 +560,7 @@ export function App() {
               onUnlockPlan={handleUnlockPlan}
               onPlacePaperOrder={handleManualPaperOrder}
               hasPaperPositionOrOrder={selectedHasPaper}
+              autoEntryStatus={selectedAutoEntryStatus}
               onCopySuccess={showToast}
               onBackToScanner={() => setMobileView('SCANNER')}
             />

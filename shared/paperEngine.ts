@@ -147,6 +147,179 @@ export function passesAutoEntryFilter(pair: PairAnalysis, config: PaperConfig): 
   return true;
 }
 
+export interface AutoEntryStatus {
+  kind: 'OPEN' | 'PENDING' | 'ELIGIBLE' | 'WAIT' | 'SKIP';
+  label: string;
+  detail: string;
+}
+
+function shortSetupLabel(archetype: PairAnalysis['tradePlan']['archetype']): string {
+  switch (archetype) {
+    case 'LIQUIDITY_SWEEP':
+      return 'Liq Sweep';
+    case 'SQUEEZE_EXPANSION':
+      return 'BB Squeeze';
+    case 'MEAN_REVERSION':
+      return 'Mean Rev';
+    case 'NO_SETUP':
+      return 'No Setup';
+    case 'VWAP_PULLBACK':
+      return 'VWAP Pullback';
+    case 'HTF_BREAK_RETEST':
+      return 'Break & Retest';
+  }
+}
+
+/**
+ * Single-source-of-truth status explaining why a pair IS or IS NOT auto-ordered
+ * by Live Paper Trading (matches processLiveScanTick & passesAutoEntryFilter 1:1).
+ * Returns null for non-A/A+ pairs that have no active position or pending order.
+ */
+export function getAutoEntryStatus(
+  pair: PairAnalysis,
+  account: PaperAccountState,
+  now = Date.now(),
+): AutoEntryStatus | null {
+  if (account.openPositions.some((p) => p.symbol === pair.symbol)) {
+    return {
+      kind: 'OPEN',
+      label: 'AKTIF',
+      detail: 'Posisi sedang aktif berjalan di Paper Trading Desk.',
+    };
+  }
+  if (account.pendingOrders.some((o) => o.symbol === pair.symbol)) {
+    return {
+      kind: 'PENDING',
+      label: 'PENDING',
+      detail: 'Pending Limit Order sedang antre di Paper Trading Desk.',
+    };
+  }
+
+  // Only show Auto-Entry eligibility/skip indicator for Prime (A+ / A) signals
+  if (pair.grade !== 'A+' && pair.grade !== 'A') return null;
+
+  const cfg = account.config;
+  if (!cfg.autoTradeAAPlus) {
+    return {
+      kind: 'SKIP',
+      label: 'Auto OFF',
+      detail: 'Mode Auto A/A+ di Paper Trading sedang nonaktif.',
+    };
+  }
+
+  if (cfg.autoMinGrade === 'A+' && pair.grade !== 'A+') {
+    return {
+      kind: 'SKIP',
+      label: 'Filter A+',
+      detail: 'Filter Paper Desk hanya mengizinkan Grade A+ (pair ini Grade A).',
+    };
+  }
+
+  const dir = pair.tradePlan.direction;
+  const archetype = pair.tradePlan.archetype;
+  const shortReasons: string[] = [];
+  const fullReasons: string[] = [];
+
+  if (dir === 'NEUTRAL' || archetype === 'NO_SETUP') {
+    shortReasons.push('No Setup');
+    fullReasons.push('belum ada arah/setup aktif');
+  } else {
+    if (cfg.excludeBtc && pair.symbol === 'BTCUSDT') {
+      shortReasons.push('BTC Kompas');
+      fullReasons.push('BTC dikecualikan (dipakai sebagai kompas arah)');
+    }
+    if (cfg.requireH4Alignment && pair.h4Bias !== dir) {
+      shortReasons.push('Beda H4');
+      fullReasons.push(`bias H4 (${pair.h4Bias}) tidak searah ${dir}`);
+    }
+    if (
+      cfg.requireCoreSetup &&
+      archetype !== 'VWAP_PULLBACK' &&
+      archetype !== 'HTF_BREAK_RETEST'
+    ) {
+      shortReasons.push(shortSetupLabel(archetype));
+      fullReasons.push(`setup ${shortSetupLabel(archetype)} dilewati (hanya Pullback & Break)`);
+    }
+    if (cfg.requireTrendEnergy) {
+      if (pair.adxM15 < 20) {
+        shortReasons.push('ADX<20');
+        fullReasons.push(`ADX M15 ${pair.adxM15.toFixed(0)} < 20`);
+      }
+      if (pair.m15AtrPct < 0.7) {
+        shortReasons.push('ATR<0.7%');
+        fullReasons.push(`ATR M15 ${pair.m15AtrPct.toFixed(2)}% < 0.70%`);
+      }
+    }
+  }
+
+  if (shortReasons.length > 0) {
+    const label =
+      shortReasons.length === 1
+        ? shortReasons[0]
+        : `${shortReasons[0]} +${shortReasons.length - 1}`;
+    return {
+      kind: 'SKIP',
+      label,
+      detail: `Tertahan filter Auto-Entry: ${fullReasons.join(' · ')}. Tetap bisa klik Order Paper manual.`,
+    };
+  }
+
+  // Quality filters all passed — check live account runtime constraints
+  const cooldownUntil = account.symbolCooldownUntil[pair.symbol] ?? 0;
+  if (cooldownUntil > now) {
+    const mins = Math.max(1, Math.ceil((cooldownUntil - now) / 60_000));
+    return {
+      kind: 'WAIT',
+      label: `Jeda ${mins}m`,
+      detail: `Cooldown ${mins} menit setelah posisi sebelumnya ditutup agar tidak langsung re-entry.`,
+    };
+  }
+
+  if (dir !== 'NEUTRAL' && !passesDirectionalExposureCap(account, dir)) {
+    return {
+      kind: 'WAIT',
+      label: `Maks ${cfg.maxSameDirection} ${dir}`,
+      detail: `Batas maksimal ${cfg.maxSameDirection} posisi/order searah ${dir} sudah tercapai.`,
+    };
+  }
+
+  if (account.openPositions.length + account.pendingOrders.length >= cfg.maxPositions) {
+    return {
+      kind: 'WAIT',
+      label: 'Slot Penuh',
+      detail: `Slot maksimal Paper Trading (${cfg.maxPositions}/${cfg.maxPositions}) sudah terisi penuh.`,
+    };
+  }
+
+  const metrics = computeAccountMetrics(account);
+  const spreadBps = Number.isFinite(pair.spreadBps) && pair.spreadBps > 0 ? pair.spreadBps : 2.0;
+  const sizing =
+    dir !== 'NEUTRAL'
+      ? computeOrderSizing(
+          cfg,
+          metrics.availableBalance,
+          dir,
+          pair.tradePlan.entryIdeal,
+          pair.tradePlan.stopLoss,
+          spreadBps,
+          account.walletBalance,
+        )
+      : null;
+  if (!sizing) {
+    return {
+      kind: 'WAIT',
+      label: 'Margin Kurang',
+      detail: 'Margin tersedia belum cukup untuk order minimal $5 notional.',
+    };
+  }
+
+  return {
+    kind: 'ELIGIBLE',
+    label: 'AUTO ✓',
+    detail: 'Lolos seluruh filter Auto-Entry — siap dipasang Limit Order pada scan berikutnya.',
+  };
+}
+
 /** Prevents correlated crypto beta pile-up (e.g., 10 simultaneous LONGs blowing up on one BTC wick) */
 export function passesDirectionalExposureCap(
   account: PaperAccountState,

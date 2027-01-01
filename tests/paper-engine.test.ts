@@ -8,6 +8,7 @@ import {
   createInitialPaperAccount,
   evaluatePendingOrderAgainstBar,
   evaluatePositionAgainstBar,
+  getAutoEntryStatus,
   passesAutoEntryFilter,
   placeLimitOrder,
   processLiveScanTick,
@@ -514,5 +515,88 @@ describe('NYNM Paper Trading & Backtest Engine', () => {
     );
     expect(res.closedRecord!.reason).toBe('SL_HIT');
     expect(Math.abs(res.closedRecord!.netPnlUsd)).toBeLessThan(6.5); // ~$5 SL loss, NOT full $25 liquidation!
+  });
+
+  it('reports accurate Auto-Entry badge statuses for OPEN, PENDING, ELIGIBLE, SKIP, WAIT, and non-Prime rows', () => {
+    const acc = createInitialPaperAccount({
+      initialBalance: 150,
+      maxPositions: 10,
+      maxSameDirection: 2,
+      riskPerTradeUsd: 5,
+    });
+
+    // Non-Prime (Grade B) without active position returns null (no table clutter)
+    expect(getAutoEntryStatus(makeMockPair({ grade: 'B' }), acc, 100_000)).toBeNull();
+
+    // Prime eligible pair -> AUTO ✓
+    const eligible = getAutoEntryStatus(makeMockPair(), acc, 100_000);
+    expect(eligible?.kind).toBe('ELIGIBLE');
+    expect(eligible?.label).toBe('AUTO ✓');
+
+    // Low ATR (<0.70%) -> SKIP ATR<0.7%
+    const lowAtr = getAutoEntryStatus(makeMockPair({ m15AtrPct: 0.46 }), acc, 100_000);
+    expect(lowAtr?.kind).toBe('SKIP');
+    expect(lowAtr?.label).toBe('ATR<0.7%');
+
+    // Multiple failed filters (Liq Sweep + ADX<20) -> compact label with +1 and full detail
+    const multiSkip = getAutoEntryStatus(
+      makeMockPair({
+        adxM15: 14,
+        tradePlan: { ...makeMockPair().tradePlan, archetype: 'LIQUIDITY_SWEEP' },
+      }),
+      acc,
+      100_000,
+    );
+    expect(multiSkip?.kind).toBe('SKIP');
+    expect(multiSkip?.label).toBe('Liq Sweep +1');
+    expect(multiSkip?.detail).toContain('Liq Sweep');
+    expect(multiSkip?.detail).toContain('ADX M15 14 < 20');
+
+    // Auto OFF & A+ filter
+    expect(
+      getAutoEntryStatus(makeMockPair(), createInitialPaperAccount({ autoTradeAAPlus: false }), 100_000)?.label,
+    ).toBe('Auto OFF');
+    expect(
+      getAutoEntryStatus(
+        makeMockPair({ grade: 'A' }),
+        createInitialPaperAccount({ autoMinGrade: 'A+' }),
+        100_000,
+      )?.label,
+    ).toBe('Filter A+');
+
+    // PENDING & OPEN states (shown even if grade later changes to B!)
+    const placed = placeLimitOrder(acc, makeMockPair(), 'AUTO', 100_000);
+    expect(getAutoEntryStatus(makeMockPair({ grade: 'B' }), placed.account, 105_000)?.kind).toBe('PENDING');
+
+    const filled = evaluatePendingOrderAgainstBar(
+      placed.account.walletBalance,
+      placed.order!,
+      { open: 100.3, high: 100.4, low: 99.9, close: 100.1, time: 110_000 },
+      placed.account.config,
+    );
+    const openAcc = {
+      ...placed.account,
+      walletBalance: filled.walletBalance,
+      pendingOrders: [],
+      openPositions: [filled.openedPosition!],
+    };
+    expect(getAutoEntryStatus(makeMockPair({ grade: 'C' }), openAcc, 120_000)?.kind).toBe('OPEN');
+
+    // Cooldown & Directional Cap -> WAIT
+    const cooldownAcc = {
+      ...acc,
+      symbolCooldownUntil: { SOLUSDT: 100_000 + 15 * 60_000 },
+    };
+    const cd = getAutoEntryStatus(makeMockPair(), cooldownAcc, 100_000);
+    expect(cd?.kind).toBe('WAIT');
+    expect(cd?.label).toBe('Jeda 15m');
+
+    // Directional cap (maxSameDirection = 2)
+    let capAcc = acc;
+    capAcc = placeLimitOrder(capAcc, makeMockPair({ symbol: 'ZECUSDT', baseAsset: 'ZEC' }), 'AUTO', 100_000).account;
+    capAcc = placeLimitOrder(capAcc, makeMockPair({ symbol: 'NEARUSDT', baseAsset: 'NEAR' }), 'AUTO', 100_000).account;
+    const capped = getAutoEntryStatus(makeMockPair({ symbol: 'STRKUSDT', baseAsset: 'STRK' }), capAcc, 100_000);
+    expect(capped?.kind).toBe('WAIT');
+    expect(capped?.label).toBe('Maks 2 LONG');
   });
 });

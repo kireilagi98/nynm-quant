@@ -9,6 +9,8 @@ import {
   SortAscending,
 } from '@phosphor-icons/react';
 import type { Direction, Grade, PairAnalysis } from '../../shared/types';
+import type { PaperAccountState } from '../../shared/paperTypes';
+import { getAutoEntryStatus, type AutoEntryStatus } from '../../shared/paperEngine';
 import {
   directionBadgeClass,
   formatCompactUsd,
@@ -35,9 +37,25 @@ interface ScannerTableProps {
   pairs: PairAnalysis[];
   selectedSymbol: string | null;
   lockedSymbols: Set<string>;
+  paperAccount?: PaperAccountState;
   isLoading: boolean;
   onSelectSymbol: (symbol: string) => void;
   onVisibleSymbolsChange?: (symbols: string[]) => void;
+}
+
+function autoEntryBadgeClass(kind: AutoEntryStatus['kind']): string {
+  switch (kind) {
+    case 'OPEN':
+      return 'border-emerald-400/40 bg-emerald-400/15 text-emerald-200';
+    case 'PENDING':
+      return 'border-sky-400/40 bg-sky-400/15 text-sky-200';
+    case 'ELIGIBLE':
+      return 'border-teal-400/40 bg-teal-400/15 text-teal-200';
+    case 'WAIT':
+      return 'border-amber-400/35 bg-amber-400/12 text-amber-200';
+    case 'SKIP':
+      return 'border-white/10 bg-white/[0.04] text-slate-400';
+  }
 }
 
 function shortArchetype(a: PairAnalysis['tradePlan']['archetype']): string {
@@ -90,6 +108,7 @@ export function ScannerTable({
   pairs,
   selectedSymbol,
   lockedSymbols,
+  paperAccount,
   isLoading,
   onSelectSymbol,
   onVisibleSymbolsChange,
@@ -294,6 +313,7 @@ export function ScannerTable({
             const isSelected = pair.symbol === selectedSymbol;
             const oiInfo = shortOI(pair.oiRegime);
             const failCount = pair.gates.filter((g) => g.status === 'FAIL').length;
+            const autoStatus = paperAccount ? getAutoEntryStatus(pair, paperAccount) : null;
 
             return (
               <button
@@ -427,6 +447,16 @@ export function ScannerTable({
                         ? `${pair.gates.filter((g) => g.status === 'PASS').length}/6`
                         : `${failCount}F`}
                     </span>
+                    {autoStatus && (
+                      <span
+                        title={autoStatus.detail}
+                        className={`num inline-flex items-center rounded border px-1.5 py-0 text-[9px] font-semibold leading-[15px] ${autoEntryBadgeClass(
+                          autoStatus.kind,
+                        )}`}
+                      >
+                        {autoStatus.kind === 'SKIP' ? `⊘ ${autoStatus.label}` : autoStatus.label}
+                      </span>
+                    )}
                   </div>
                 </div>
               </button>
@@ -486,6 +516,7 @@ export function ScannerTable({
                 const isSelected = pair.symbol === selectedSymbol;
                 const oiInfo = shortOI(pair.oiRegime);
                 const failCount = pair.gates.filter((g) => g.status === 'FAIL').length;
+                const autoStatus = paperAccount ? getAutoEntryStatus(pair, paperAccount) : null;
 
                 return (
                   <tr
@@ -718,6 +749,18 @@ export function ScannerTable({
                           ? `${pair.gates.filter((g) => g.status === 'PASS').length}/6 PASS`
                           : `${failCount} FAIL`}
                       </div>
+                      {autoStatus && (
+                        <div className="mt-0.5 flex justify-end">
+                          <span
+                            title={autoStatus.detail}
+                            className={`num inline-flex items-center rounded border px-1 py-0 text-[9px] font-semibold leading-[14px] ${autoEntryBadgeClass(
+                              autoStatus.kind,
+                            )}`}
+                          >
+                            {autoStatus.kind === 'SKIP' ? `⊘ ${autoStatus.label}` : autoStatus.label}
+                          </span>
+                        </div>
+                      )}
                     </td>
                   </tr>
                 );
