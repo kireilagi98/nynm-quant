@@ -449,6 +449,7 @@ export function PaperTerminal({
   const [balDraft, setBalDraft] = useState(String(account.config.initialBalance));
   const [levDraft, setLevDraft] = useState(String(account.config.leverage));
   const [riskDraft, setRiskDraft] = useState(String(account.config.riskPerTradeUsd));
+  const [maxPosDraft, setMaxPosDraft] = useState(String(account.config.maxPositions));
 
   // Historical Backtest state
   const [btDays, setBtDays] = useState<3 | 5 | 7>(5);
@@ -469,6 +470,9 @@ export function PaperTerminal({
   useEffect(() => {
     setRiskDraft(String(account.config.riskPerTradeUsd));
   }, [account.config.riskPerTradeUsd]);
+  useEffect(() => {
+    setMaxPosDraft(String(account.config.maxPositions));
+  }, [account.config.maxPositions]);
 
   useEffect(() => {
     return () => {
@@ -563,6 +567,13 @@ export function PaperTerminal({
     const clamped = Number.isFinite(parsed) && parsed >= 0.5 ? Math.min(100_000, parsed) : 5;
     setRiskDraft(String(clamped));
     onUpdateConfig({ riskPerTradeUsd: clamped });
+  };
+
+  const commitMaxPosDraft = () => {
+    const parsed = Math.round(Number(maxPosDraft));
+    const clamped = Number.isFinite(parsed) && parsed >= 1 ? Math.min(30, parsed) : 3;
+    setMaxPosDraft(String(clamped));
+    onUpdateConfig({ maxPositions: clamped });
   };
 
   return (
@@ -853,20 +864,23 @@ export function PaperTerminal({
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <label htmlFor="paper-maxpos" className="block text-[10px] font-medium text-slate-400">
-                    Max Posisi
+                    Max Posisi (1–30)
                   </label>
-                  <select
+                  <input
                     id="paper-maxpos"
-                    value={account.config.maxPositions}
-                    onChange={(e) => onUpdateConfig({ maxPositions: Number(e.target.value) })}
-                    className="num mt-1 w-full cursor-pointer rounded-lg border border-white/10 bg-[#0D1118] px-2 py-1.5 text-xs text-slate-100"
-                  >
-                    {[1, 2, 3, 4, 5].map((n) => (
-                      <option key={n} value={n}>
-                        Maks {n}
-                      </option>
-                    ))}
-                  </select>
+                    type="text"
+                    inputMode="numeric"
+                    value={maxPosDraft}
+                    onChange={(e) => setMaxPosDraft(e.target.value.replace(/[^0-9]/g, ''))}
+                    onBlur={commitMaxPosDraft}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        commitMaxPosDraft();
+                        e.currentTarget.blur();
+                      }
+                    }}
+                    className="num mt-1 w-full rounded-lg border border-white/10 bg-[#0D1118] px-2.5 py-1.5 text-xs text-slate-100 focus:border-teal-400/50 focus:outline-none"
+                  />
                 </div>
                 <div>
                   <label htmlFor="paper-ttl" className="block text-[10px] font-medium text-slate-400">

@@ -93,7 +93,7 @@ export function sanitizePaperConfig(partial?: Partial<PaperConfig>): PaperConfig
   return {
     initialBalance: clamp(Number(base.initialBalance) || 150, 10, 1_000_000),
     leverage: clamp(Math.round(Number(base.leverage) || 10), 1, 125),
-    maxPositions: clamp(Math.round(Number(base.maxPositions) || 3), 1, 10),
+    maxPositions: clamp(Math.round(Number(base.maxPositions) || 3), 1, 30),
     riskPerTradeUsd: clamp(Number(base.riskPerTradeUsd) || 5, 0.5, 100_000),
     autoTradeAAPlus: Boolean(base.autoTradeAAPlus),
     autoMinGrade: base.autoMinGrade === 'A+' ? 'A+' : 'A',
