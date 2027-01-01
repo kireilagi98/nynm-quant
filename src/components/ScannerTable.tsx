@@ -46,16 +46,71 @@ interface ScannerTableProps {
 function autoEntryBadgeClass(kind: AutoEntryStatus['kind']): string {
   switch (kind) {
     case 'OPEN':
-      return 'border-emerald-400/40 bg-emerald-400/15 text-emerald-200';
+      return 'border-emerald-400/45 bg-emerald-400/18 text-emerald-200';
     case 'PENDING':
-      return 'border-sky-400/40 bg-sky-400/15 text-sky-200';
+      return 'border-sky-400/45 bg-sky-400/18 text-sky-200';
     case 'ELIGIBLE':
-      return 'border-teal-400/40 bg-teal-400/15 text-teal-200';
+      return 'border-emerald-300/55 bg-emerald-400/22 text-emerald-100';
     case 'WAIT':
       return 'border-amber-400/35 bg-amber-400/12 text-amber-200';
     case 'SKIP':
       return 'border-amber-400/30 bg-amber-400/[0.10] text-amber-200';
   }
+}
+
+function entryCheckDotClass(chk: AutoEntryStatus['checks'][number]): string {
+  if (chk.passed) return 'bg-emerald-400';
+  if (
+    chk.id === 'COOLDOWN' ||
+    chk.id === 'DIR_CAP' ||
+    chk.id === 'SLOT' ||
+    chk.id === 'MARGIN'
+  ) {
+    return 'bg-amber-400';
+  }
+  return 'bg-rose-400';
+}
+
+function desktopRowBgClass(kind: AutoEntryStatus['kind'] | undefined, isSelected: boolean): string {
+  if (kind === 'ELIGIBLE') {
+    return isSelected
+      ? 'border-l-[3px] border-l-emerald-300 bg-gradient-to-r from-emerald-500/[0.22] via-teal-500/[0.14] to-emerald-500/[0.06] ring-1 ring-inset ring-emerald-300/45'
+      : 'border-l-[3px] border-l-emerald-400 bg-gradient-to-r from-emerald-500/[0.16] via-teal-500/[0.09] to-emerald-500/[0.03] hover:from-emerald-500/[0.22] hover:via-teal-500/[0.13]';
+  }
+  if (kind === 'OPEN') {
+    return isSelected
+      ? 'border-l-[3px] border-l-emerald-300 bg-gradient-to-r from-emerald-500/[0.20] via-emerald-500/[0.11] to-teal-500/[0.05] ring-1 ring-inset ring-emerald-300/45'
+      : 'border-l-[3px] border-l-emerald-400 bg-gradient-to-r from-emerald-500/[0.13] via-emerald-500/[0.06] to-transparent hover:from-emerald-500/[0.18]';
+  }
+  if (kind === 'PENDING') {
+    return isSelected
+      ? 'border-l-[3px] border-l-sky-300 bg-gradient-to-r from-sky-500/[0.20] via-sky-500/[0.11] to-transparent ring-1 ring-inset ring-sky-300/45'
+      : 'border-l-[3px] border-l-sky-400 bg-gradient-to-r from-sky-500/[0.13] via-sky-500/[0.06] to-transparent hover:from-sky-500/[0.18]';
+  }
+  return isSelected
+    ? 'bg-teal-400/[0.09] ring-1 ring-inset ring-teal-300/30'
+    : 'hover:bg-white/[0.025]';
+}
+
+function mobileCardBgClass(kind: AutoEntryStatus['kind'] | undefined, isSelected: boolean): string {
+  if (kind === 'ELIGIBLE') {
+    return isSelected
+      ? 'border-emerald-300/60 bg-gradient-to-r from-emerald-500/[0.22] via-teal-500/[0.12] to-[#121720] ring-1 ring-emerald-300/35'
+      : 'border-emerald-400/45 bg-gradient-to-r from-emerald-500/[0.15] via-teal-500/[0.08] to-[#121720]';
+  }
+  if (kind === 'OPEN') {
+    return isSelected
+      ? 'border-emerald-300/55 bg-gradient-to-r from-emerald-500/[0.19] to-[#121720]'
+      : 'border-emerald-400/40 bg-gradient-to-r from-emerald-500/[0.12] to-[#121720]';
+  }
+  if (kind === 'PENDING') {
+    return isSelected
+      ? 'border-sky-300/55 bg-gradient-to-r from-sky-500/[0.19] to-[#121720]'
+      : 'border-sky-400/40 bg-gradient-to-r from-sky-500/[0.12] to-[#121720]';
+  }
+  return isSelected
+    ? 'border-teal-400/40 bg-teal-400/[0.08]'
+    : 'border-white/[0.06] bg-[#121720] hover:border-white/[0.12]';
 }
 
 function shortArchetype(a: PairAnalysis['tradePlan']['archetype']): string {
@@ -132,7 +187,7 @@ export function ScannerTable({
     if (!paperAccount) return map;
     const now = Date.now();
     for (const p of pairs) {
-      map.set(p.symbol, getAutoEntryStatus(p, paperAccount, now));
+      map.set(p.symbol, getAutoEntryStatus(p, paperAccount, now, true));
     }
     return map;
   }, [pairs, paperAccount]);
@@ -357,23 +412,17 @@ export function ScannerTable({
             const oiInfo = shortOI(pair.oiRegime);
             const failCount = pair.gates.filter((g) => g.status === 'FAIL').length;
             const autoStatus = autoStatusMap.get(pair.symbol) ?? null;
-            const isAutoReady =
-              autoStatus?.kind === 'OPEN' ||
-              autoStatus?.kind === 'PENDING' ||
-              autoStatus?.kind === 'ELIGIBLE';
+            const isPrimePair = pair.grade === 'A+' || pair.grade === 'A';
 
             return (
               <button
                 key={pair.symbol}
                 type="button"
                 onClick={() => onSelectSymbol(pair.symbol)}
-                className={`w-full cursor-pointer rounded-xl border p-3 text-left transition active:scale-[0.99] ${
-                  isSelected
-                    ? 'border-teal-400/40 bg-teal-400/[0.08]'
-                    : isAutoReady
-                      ? 'border-emerald-400/30 bg-emerald-400/[0.04]'
-                      : 'border-white/[0.06] bg-[#121720] hover:border-white/[0.12]'
-                }`}
+                className={`w-full cursor-pointer rounded-xl border p-3 text-left transition active:scale-[0.99] ${mobileCardBgClass(
+                  autoStatus?.kind,
+                  isSelected,
+                )}`}
               >
                 {/* Card Row 1: Symbol + Grade + Direction */}
                 <div className="flex items-start justify-between gap-2">
@@ -479,9 +528,9 @@ export function ScannerTable({
                     <span className={oiInfo.cls}>{oiInfo.label}</span>
                     <span
                       className={`num ${
-                        autoStatus?.failedMetrics.atr
+                        isPrimePair && autoStatus?.failedMetrics.atr
                           ? 'font-semibold text-amber-300'
-                          : autoStatus && pair.m15AtrPct >= 0.7
+                          : isPrimePair && pair.m15AtrPct >= 0.7
                             ? 'text-emerald-300'
                             : ''
                       }`}
@@ -490,9 +539,9 @@ export function ScannerTable({
                     </span>
                     <span
                       className={`num ${
-                        autoStatus?.failedMetrics.adx
+                        isPrimePair && autoStatus?.failedMetrics.adx
                           ? 'font-semibold text-amber-300'
-                          : autoStatus && pair.adxM15 >= 20
+                          : isPrimePair && pair.adxM15 >= 20
                             ? 'text-emerald-300'
                             : ''
                       }`}
@@ -501,28 +550,55 @@ export function ScannerTable({
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-1.5">
-                    <div className="inline-flex items-center gap-0.5">
-                      {pair.gates.map((g) => (
-                        <span
-                          key={g.id}
-                          className={`h-2 w-2 rounded-[2px] ${gateColorClass(g.status)}`}
-                        />
-                      ))}
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    <div className="inline-flex items-center gap-1" title="6 Quality Gates">
+                      <span className="text-[9px] font-semibold text-slate-500">G</span>
+                      <div className="inline-flex items-center gap-0.5">
+                        {pair.gates.map((g) => (
+                          <span
+                            key={g.id}
+                            className={`h-2 w-2 rounded-[2px] ${gateColorClass(g.status)}`}
+                          />
+                        ))}
+                      </div>
                     </div>
-                    <span className="num text-[10px] text-slate-400">
-                      {failCount === 0
-                        ? `${pair.gates.filter((g) => g.status === 'PASS').length}/6`
-                        : `${failCount}F`}
-                    </span>
-                    {autoStatus && (
+                    {autoStatus && autoStatus.checks.length > 0 && (
+                      <div
+                        className="inline-flex items-center gap-1"
+                        title={`Syarat Auto-Entry (${autoStatus.passedCount}/${autoStatus.totalChecks})`}
+                      >
+                        <span className="text-[9px] font-semibold text-slate-400">E</span>
+                        <div className="inline-flex items-center gap-0.5">
+                          {autoStatus.checks.map((chk) => (
+                            <span
+                              key={chk.id}
+                              className={`h-2 w-2 rounded-[2px] ${entryCheckDotClass(chk)}`}
+                            />
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {autoStatus &&
+                    (autoStatus.kind !== 'SKIP' || isPrimePair) ? (
                       <span
                         title={autoStatus.detail}
                         className={`num inline-flex items-center rounded border px-1.5 py-0 text-[9px] font-semibold leading-[15px] ${autoEntryBadgeClass(
                           autoStatus.kind,
                         )}`}
                       >
-                        {autoStatus.kind === 'SKIP' ? `⊘ ${autoStatus.label}` : autoStatus.label}
+                        {autoStatus.kind === 'ELIGIBLE'
+                          ? 'SIAP ENTRY'
+                          : autoStatus.kind === 'SKIP'
+                            ? `⊘ ${autoStatus.label}`
+                            : autoStatus.label}
+                      </span>
+                    ) : (
+                      <span className="num text-[10px] text-slate-500">
+                        {autoStatus
+                          ? `${autoStatus.passedCount}/${autoStatus.totalChecks}`
+                          : failCount === 0
+                            ? `${pair.gates.filter((g) => g.status === 'PASS').length}/6`
+                            : `${failCount}F`}
                       </span>
                     )}
                   </div>
@@ -548,7 +624,12 @@ export function ScannerTable({
               <th className="px-1 py-2.5">Flow &amp; OI</th>
               <th className="px-1 py-2.5">ATR / Spr</th>
               <th className="px-1 py-2.5">Net R:R</th>
-              <th className="py-2.5 pr-2 pl-1 text-right whitespace-nowrap">6 Gates</th>
+              <th
+                className="py-2.5 pr-2 pl-1 text-right text-[9.5px] tracking-normal whitespace-nowrap"
+                title="G = 6 Quality Gates · E = Syarat Auto-Entry (hijau = terpenuhi, merah = belum)"
+              >
+                Gate / Entry
+              </th>
             </tr>
           </thead>
 
@@ -589,10 +670,7 @@ export function ScannerTable({
                 const oiInfo = shortOI(pair.oiRegime);
                 const failCount = pair.gates.filter((g) => g.status === 'FAIL').length;
                 const autoStatus = autoStatusMap.get(pair.symbol) ?? null;
-                const isAutoReady =
-                  autoStatus?.kind === 'OPEN' ||
-                  autoStatus?.kind === 'PENDING' ||
-                  autoStatus?.kind === 'ELIGIBLE';
+                const isPrimePair = pair.grade === 'A+' || pair.grade === 'A';
 
                 return (
                   <tr
@@ -601,13 +679,10 @@ export function ScannerTable({
                       rowRefs.current[pair.symbol] = el;
                     }}
                     onClick={() => onSelectSymbol(pair.symbol)}
-                    className={`cursor-pointer transition-colors ${
-                      isSelected
-                        ? 'bg-teal-400/[0.09] ring-1 ring-inset ring-teal-300/30'
-                        : isAutoReady
-                          ? 'bg-emerald-400/[0.035] hover:bg-emerald-400/[0.065]'
-                          : 'hover:bg-white/[0.025]'
-                    } ${isAutoReady ? 'border-l-2 border-l-emerald-400' : ''}`}
+                    className={`cursor-pointer transition-colors ${desktopRowBgClass(
+                      autoStatus?.kind,
+                      isSelected,
+                    )}`}
                   >
                     {/* Pair & Price */}
                     <td className="py-2.5 pr-1 pl-2">
@@ -697,12 +772,12 @@ export function ScannerTable({
                         </span>
                         <span
                           title={
-                            autoStatus?.failedMetrics.setup
+                            isPrimePair && autoStatus?.failedMetrics.setup
                               ? 'Setup ini dilewati filter Auto-Entry (hanya VWAP Pullback & Break & Retest)'
                               : undefined
                           }
                           className={`text-[10px] whitespace-nowrap ${
-                            autoStatus?.failedMetrics.setup
+                            isPrimePair && autoStatus?.failedMetrics.setup
                               ? 'font-medium text-amber-300'
                               : 'text-slate-300'
                           }`}
@@ -738,16 +813,16 @@ export function ScannerTable({
                         <span className="num whitespace-nowrap">ER {pair.kaufmanER.toFixed(2)}</span>
                         <span
                           title={
-                            autoStatus?.failedMetrics.adx
+                            isPrimePair && autoStatus?.failedMetrics.adx
                               ? `ADX M15 ${pair.adxM15.toFixed(1)} di bawah syarat Auto-Entry (≥ 20)`
-                              : autoStatus
+                              : isPrimePair
                                 ? `ADX M15 ${pair.adxM15.toFixed(1)} memenuhi syarat Auto-Entry (≥ 20)`
                                 : undefined
                           }
                           className={`num whitespace-nowrap ${
-                            autoStatus?.failedMetrics.adx
+                            isPrimePair && autoStatus?.failedMetrics.adx
                               ? 'font-semibold text-amber-300'
-                              : autoStatus && pair.adxM15 >= 20
+                              : isPrimePair && pair.adxM15 >= 20
                                 ? 'text-emerald-300/90'
                                 : ''
                           }`}
@@ -795,16 +870,16 @@ export function ScannerTable({
                     <td className="px-1 py-2.5 whitespace-nowrap">
                       <div
                         title={
-                          autoStatus?.failedMetrics.atr
+                          isPrimePair && autoStatus?.failedMetrics.atr
                             ? `ATR M15 ${pair.m15AtrPct.toFixed(2)}% di bawah syarat Auto-Entry (≥ 0.70%)`
-                            : autoStatus
+                            : isPrimePair
                               ? `ATR M15 ${pair.m15AtrPct.toFixed(2)}% memenuhi syarat Auto-Entry (≥ 0.70%)`
                               : undefined
                         }
                         className={`num text-[11px] ${
-                          autoStatus?.failedMetrics.atr
+                          isPrimePair && autoStatus?.failedMetrics.atr
                             ? 'font-semibold text-amber-300'
-                            : autoStatus && pair.m15AtrPct >= 0.7
+                            : isPrimePair && pair.m15AtrPct >= 0.7
                               ? 'font-medium text-emerald-300'
                               : 'text-slate-200'
                         }`}
@@ -854,34 +929,68 @@ export function ScannerTable({
                       )}
                     </td>
 
-                    {/* 6 Hard Quality Gates */}
-                    <td className="py-2.5 pr-2 pl-1 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-0.5">
-                        {pair.gates.map((g) => (
-                          <span
-                            key={g.id}
-                            title={`${g.label}: ${g.status} (${g.valueText}) — ${g.reason}`}
-                            className={`h-2 w-2 rounded-[2px] ${gateColorClass(g.status)}`}
-                          />
-                        ))}
+                    {/* 6 Quality Gates (G) + Syarat Auto-Entry LEDs (E) */}
+                    <td className="py-2 pr-2 pl-1 text-right whitespace-nowrap">
+                      <div
+                        className="flex items-center justify-end gap-[3px]"
+                        title={`6 Quality Gates: ${
+                          failCount === 0
+                            ? `${pair.gates.filter((g) => g.status === 'PASS').length}/6 PASS`
+                            : `${failCount} FAIL`
+                        }`}
+                      >
+                        <span className="num text-[8.5px] font-semibold text-slate-500">G</span>
+                        <div className="inline-flex items-center gap-[2px]">
+                          {pair.gates.map((g) => (
+                            <span
+                              key={g.id}
+                              title={`Gate · ${g.label}: ${g.status} (${g.valueText}) — ${g.reason}`}
+                              className={`h-2 w-2 rounded-[2px] ${gateColorClass(g.status)}`}
+                            />
+                          ))}
+                        </div>
                       </div>
-                      <div className="num mt-0.5 text-[10px] text-slate-500">
-                        {failCount === 0
-                          ? `${pair.gates.filter((g) => g.status === 'PASS').length}/6 PASS`
-                          : `${failCount} FAIL`}
-                      </div>
-                      {autoStatus && (
-                        <div className="mt-0.5 flex justify-end">
+                      {autoStatus && autoStatus.checks.length > 0 && (
+                        <div
+                          className="mt-1 flex items-center justify-end gap-[3px]"
+                          title={`Syarat Auto-Entry: ${autoStatus.passedCount}/${autoStatus.totalChecks} terpenuhi`}
+                        >
+                          <span className="num text-[8.5px] font-semibold text-slate-400">E</span>
+                          <div className="inline-flex items-center gap-[2px]">
+                            {autoStatus.checks.map((chk) => (
+                              <span
+                                key={chk.id}
+                                title={`Syarat Entry · ${chk.passed ? '✓ Terpenuhi' : '✗ Belum'}: ${chk.label}`}
+                                className={`h-2 w-2 rounded-[2px] ${entryCheckDotClass(chk)}`}
+                              />
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                      <div className="mt-1 flex justify-end">
+                        {autoStatus && (autoStatus.kind !== 'SKIP' || isPrimePair) ? (
                           <span
                             title={autoStatus.detail}
                             className={`num inline-flex items-center rounded border px-1 py-0 text-[9px] font-semibold leading-[14px] ${autoEntryBadgeClass(
                               autoStatus.kind,
                             )}`}
                           >
-                            {autoStatus.kind === 'SKIP' ? `⊘ ${autoStatus.label}` : autoStatus.label}
+                            {autoStatus.kind === 'ELIGIBLE'
+                              ? 'SIAP ENTRY'
+                              : autoStatus.kind === 'SKIP'
+                                ? `⊘ ${autoStatus.label}`
+                                : autoStatus.label}
                           </span>
-                        </div>
-                      )}
+                        ) : (
+                          <span className="num text-[9.5px] text-slate-500">
+                            {autoStatus
+                              ? `${autoStatus.passedCount}/${autoStatus.totalChecks} Entry`
+                              : failCount === 0
+                                ? `${pair.gates.filter((g) => g.status === 'PASS').length}/6 PASS`
+                                : `${failCount} FAIL`}
+                          </span>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 );
