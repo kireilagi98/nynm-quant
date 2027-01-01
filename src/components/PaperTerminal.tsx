@@ -20,6 +20,7 @@ import {
 import type {
   BacktestConfig,
   BacktestEquityPoint,
+  BacktestMinGrade,
   BacktestResult,
   PaperAccountState,
   PaperCloseReason,
@@ -452,7 +453,7 @@ export function PaperTerminal({
   // Historical Backtest state
   const [btDays, setBtDays] = useState<3 | 5 | 7>(5);
   const [btUniverse, setBtUniverse] = useState<8 | 12 | 16>(12);
-  const [btMinGrade, setBtMinGrade] = useState<'A' | 'B'>('A');
+  const [btMinGrade, setBtMinGrade] = useState<BacktestMinGrade>('A');
   const [btRunning, setBtRunning] = useState(false);
   const [btProgress, setBtProgress] = useState<BacktestProgress | null>(null);
   const [btResult, setBtResult] = useState<BacktestResult | null>(null);
@@ -588,7 +589,10 @@ export function PaperTerminal({
               title="Otomatis memasang Pending Limit Order + TP1/TP2/SL saat muncul sinyal Grade A atau A+"
             >
               <Lightning size={12} weight="fill" />
-              <span>Auto A/A+: {account.config.autoTradeAAPlus ? 'AKTIF' : 'OFF'}</span>
+              <span>
+                Auto {account.config.autoMinGrade === 'A+' ? 'A+' : 'A/A+'}:{' '}
+                {account.config.autoTradeAAPlus ? 'AKTIF' : 'OFF'}
+              </span>
             </button>
 
             <span className="num rounded-md border border-white/[0.08] bg-[#11161F] px-2 py-0.5 text-[11px] text-slate-300">
@@ -886,6 +890,21 @@ export function PaperTerminal({
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-2 text-[10px]">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-slate-400">Filter Disiplin Auto-Entry:</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateConfig({
+                      autoMinGrade: account.config.autoMinGrade === 'A+' ? 'A' : 'A+',
+                    })
+                  }
+                  className={`cursor-pointer rounded-md border px-2 py-0.5 font-medium transition ${
+                    account.config.autoMinGrade === 'A+'
+                      ? 'border-teal-400/45 bg-teal-400/18 text-teal-200'
+                      : 'border-white/10 bg-[#161C27] text-slate-300'
+                  }`}
+                >
+                  Live Auto: {account.config.autoMinGrade === 'A+' ? 'A+ Saja' : 'A+ & A'}
+                </button>
                 <button
                   type="button"
                   onClick={() => onUpdateConfig({ excludeBtc: !account.config.excludeBtc })}
@@ -1473,10 +1492,11 @@ export function PaperTerminal({
                   <select
                     aria-label="Minimal grade backtest"
                     value={btMinGrade}
-                    onChange={(e) => setBtMinGrade(e.target.value as 'A' | 'B')}
+                    onChange={(e) => setBtMinGrade(e.target.value as BacktestMinGrade)}
                     disabled={btRunning}
                     className="cursor-pointer bg-transparent font-medium text-slate-100 focus:outline-none"
                   >
+                    <option value="A+" className="bg-[#151B24]">A+ Saja</option>
                     <option value="A" className="bg-[#151B24]">A+ &amp; A Saja</option>
                     <option value="B" className="bg-[#151B24]">A+, A &amp; B</option>
                   </select>

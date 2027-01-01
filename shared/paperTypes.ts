@@ -2,6 +2,8 @@ import type { Direction, Grade, SetupArchetype } from './types.js';
 
 export type PaperOrderSource = 'AUTO' | 'MANUAL';
 export type EntryExecutionKind = 'MAKER' | 'TAKER';
+export type AutoMinGrade = 'A+' | 'A';
+export type BacktestMinGrade = 'A+' | 'A' | 'B';
 
 export type PaperCloseReason =
   | 'TP2_HIT'
@@ -17,7 +19,8 @@ export interface PaperConfig {
   leverage: number; // free 1..125x
   maxPositions: number; // default 3 (open + pending combined)
   riskPerTradeUsd: number; // default 5 USDT (~3.33% of $150)
-  autoTradeAAPlus: boolean; // auto place Pending Limit on A / A+
+  autoTradeAAPlus: boolean; // auto place Pending Limit on eligible grade
+  autoMinGrade: AutoMinGrade; // 'A+' = A+ only; 'A' = A+ & A
   pendingTtlMinutes: number; // auto cancel unfilled pending limit (default 60m = 4 M15 bars)
   makerFeeRate: number; // Binance USD-M VIP0 default 0.0002 (0.02%), BNB -10% = 0.00018
   takerFeeRate: number; // Binance USD-M VIP0 default 0.0005 (0.05%), BNB -10% = 0.00045
@@ -178,7 +181,7 @@ export interface BacktestConfig {
   requireTrendEnergy?: boolean;
   days: 3 | 5 | 7;
   universeLimit: 8 | 12 | 16;
-  minGrade: 'A' | 'B'; // 'A' = A+ & A only; 'B' = A+, A, B
+  minGrade: BacktestMinGrade; // 'A+' = A+ only; 'A' = A+ & A; 'B' = A+, A, B
   pendingTtlBars: number; // default 4 M15 bars = 60 min
 }
 

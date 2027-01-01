@@ -377,5 +377,13 @@ describe('NYNM Paper Trading & Backtest Engine', () => {
     // Blocks low ADX (< 20) and tight ATR (< 0.40%)
     expect(passesAutoEntryFilter(makeMockPair({ adxM15: 17 }), cfg)).toBe(false);
     expect(passesAutoEntryFilter(makeMockPair({ m15AtrPct: 0.32 }), cfg)).toBe(false);
+
+    // Enforces A+ Only mode when autoMinGrade === 'A+'
+    const aPlusAcc = createInitialPaperAccount({ autoMinGrade: 'A+' });
+    const aOnlyPair = makeMockPair({ symbol: 'ETHUSDT', baseAsset: 'ETH', grade: 'A', finalScore: 76 });
+    const aPlusPair = makeMockPair({ symbol: 'SOLUSDT', baseAsset: 'SOL', grade: 'A+', finalScore: 86 });
+    const ticked = processLiveScanTick(aPlusAcc, [aOnlyPair, aPlusPair], 100_000);
+    expect(ticked.account.pendingOrders.length).toBe(1);
+    expect(ticked.account.pendingOrders[0].symbol).toBe('SOLUSDT');
   });
 });

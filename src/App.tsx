@@ -204,7 +204,7 @@ export function App() {
           paperAccountRef.current,
           json.pairs,
           Date.now(),
-          'A',
+          undefined,
           fallbackQuotes,
         );
         setPaperAccount(paperTick.account);

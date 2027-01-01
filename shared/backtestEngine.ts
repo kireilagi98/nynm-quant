@@ -309,7 +309,13 @@ export async function runHistoricalBacktest(
   const totalSimBars = Math.max(1, endIdx - startIdx + 1);
 
   const symbolsTested = Array.from(historyMap.keys());
-  const eligibleGrades = new Set<Grade>(config.minGrade === 'A' ? ['A+', 'A'] : ['A+', 'A', 'B']);
+  const eligibleGrades = new Set<Grade>(
+    config.minGrade === 'A+'
+      ? ['A+']
+      : config.minGrade === 'A'
+        ? ['A+', 'A']
+        : ['A+', 'A', 'B'],
+  );
   const ttlMs = Math.max(1, config.pendingTtlBars) * 15 * 60_000;
 
   let account: PaperAccountState = createInitialPaperAccount({

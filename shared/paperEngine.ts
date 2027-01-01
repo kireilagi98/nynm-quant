@@ -1,5 +1,6 @@
 import type { Direction, Grade, PairAnalysis } from './types.js';
 import type {
+  BacktestMinGrade,
   EntryExecutionKind,
   LiveQuoteFallback,
   PaperAccountMetrics,
@@ -18,6 +19,7 @@ export const DEFAULT_PAPER_CONFIG: PaperConfig = {
   maxPositions: 3,
   riskPerTradeUsd: 5,
   autoTradeAAPlus: true,
+  autoMinGrade: 'A',
   pendingTtlMinutes: 60,
   makerFeeRate: 0.0002, // Binance USD-M VIP0 Maker 0.02%
   takerFeeRate: 0.0005, // Binance USD-M VIP0 Taker 0.05%
@@ -94,6 +96,7 @@ export function sanitizePaperConfig(partial?: Partial<PaperConfig>): PaperConfig
     maxPositions: clamp(Math.round(Number(base.maxPositions) || 3), 1, 10),
     riskPerTradeUsd: clamp(Number(base.riskPerTradeUsd) || 5, 0.5, 100_000),
     autoTradeAAPlus: Boolean(base.autoTradeAAPlus),
+    autoMinGrade: base.autoMinGrade === 'A+' ? 'A+' : 'A',
     pendingTtlMinutes: clamp(Math.round(Number(base.pendingTtlMinutes) || 60), 15, 480),
     makerFeeRate: clamp(
       Number.isFinite(Number(base.makerFeeRate)) ? Number(base.makerFeeRate) : 0.0002,
@@ -869,7 +872,7 @@ export function processLiveScanTick(
   account: PaperAccountState,
   pairs: PairAnalysis[],
   now = Date.now(),
-  minAutoGrade: 'A' | 'B' = 'A',
+  minAutoGrade?: BacktestMinGrade,
   fallbackQuotes?: Map<string, LiveQuoteFallback>,
 ): { account: PaperAccountState; events: string[] } {
   const bySymbol = new Map<string, PairAnalysis>();
@@ -996,9 +999,16 @@ export function processLiveScanTick(
     lastTickAt: now,
   };
 
-  // 3. Auto-place Pending Limit Orders on eligible A+ / A signals up to maxPositions
+  // 3. Auto-place Pending Limit Orders on eligible grade setups up to maxPositions
   if (nextState.config.autoTradeAAPlus) {
-    const eligibleGrades = new Set<Grade>(minAutoGrade === 'A' ? ['A+', 'A'] : ['A+', 'A', 'B']);
+    const effectiveMinGrade = minAutoGrade ?? nextState.config.autoMinGrade;
+    const eligibleGrades = new Set<Grade>(
+      effectiveMinGrade === 'A+'
+        ? ['A+']
+        : effectiveMinGrade === 'A'
+          ? ['A+', 'A']
+          : ['A+', 'A', 'B'],
+    );
     for (const pair of pairs) {
       if (nextState.openPositions.length + nextState.pendingOrders.length >= nextState.config.maxPositions) {
         break;
