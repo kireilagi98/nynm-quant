@@ -9,6 +9,15 @@ import {
   X,
 } from '@phosphor-icons/react';
 import type { LockedTradePlan, PairAnalysis, ScanResponse } from '../shared/types';
+import type { PaperAccountState, PaperConfig } from '../shared/paperTypes';
+import {
+  cancelPendingOrder,
+  closePositionMarket,
+  createInitialPaperAccount,
+  placeLimitOrder,
+  processLiveScanTick,
+  sanitizePaperConfig,
+} from '../shared/paperEngine';
 import { usePwa } from './hooks/usePwa';
 import { fetchMarketScan } from './services/dataClient';
 import { TopBar } from './components/TopBar';
@@ -16,6 +25,7 @@ import { RegimeStrip } from './components/RegimeStrip';
 import { LockedPlansBar } from './components/LockedPlansBar';
 import { ScannerTable } from './components/ScannerTable';
 import { AnalystDrawer } from './components/AnalystDrawer';
+import { PaperTerminal } from './components/PaperTerminal';
 
 function readStoredLockedPlans(): Record<string, LockedTradePlan> {
   try {
@@ -44,6 +54,34 @@ function readStoredRiskMode(): 'USD' | 'PCT' {
     return raw === 'PCT' ? 'PCT' : 'USD';
   } catch {
     return 'USD';
+  }
+}
+
+function readStoredPaperAccount(): PaperAccountState {
+  try {
+    const raw = localStorage.getItem('nynm_paper_account_v1');
+    if (!raw) return createInitialPaperAccount();
+    const parsed = JSON.parse(raw) as Partial<PaperAccountState>;
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.walletBalance !== 'number') {
+      return createInitialPaperAccount();
+    }
+    const config = sanitizePaperConfig(parsed.config);
+    return {
+      config,
+      walletBalance: Number.isFinite(parsed.walletBalance) ? parsed.walletBalance : config.initialBalance,
+      peakEquity: Number.isFinite(parsed.peakEquity) ? parsed.peakEquity! : config.initialBalance,
+      maxDrawdownPct: Number.isFinite(parsed.maxDrawdownPct) ? parsed.maxDrawdownPct! : 0,
+      pendingOrders: Array.isArray(parsed.pendingOrders) ? parsed.pendingOrders : [],
+      openPositions: Array.isArray(parsed.openPositions) ? parsed.openPositions : [],
+      history: Array.isArray(parsed.history) ? parsed.history : [],
+      symbolCooldownUntil:
+        parsed.symbolCooldownUntil && typeof parsed.symbolCooldownUntil === 'object'
+          ? parsed.symbolCooldownUntil
+          : {},
+      lastTickAt: typeof parsed.lastTickAt === 'number' ? parsed.lastTickAt : null,
+    };
+  } catch {
+    return createInitialPaperAccount();
   }
 }
 
@@ -80,6 +118,19 @@ export function App() {
   const [lockedPlans, setLockedPlans] = useState<Record<string, LockedTradePlan>>(() =>
     readStoredLockedPlans(),
   );
+  const [paperAccount, setPaperAccount] = useState<PaperAccountState>(() =>
+    readStoredPaperAccount(),
+  );
+  const paperAccountRef = useRef(paperAccount);
+  paperAccountRef.current = paperAccount;
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('nynm_paper_account_v1', JSON.stringify(paperAccount));
+    } catch {
+      // ignore storage errors
+    }
+  }, [paperAccount]);
 
   useEffect(() => {
     try {
@@ -117,6 +168,19 @@ export function App() {
         );
         if (seq !== scanSeqRef.current) return;
         setScanData(json);
+        // Update live Paper Trading desk (fills, SL/TP1/TP2, & Auto A/A+ Pending Limit up to max 3 slots)
+        const paperTick = processLiveScanTick(paperAccountRef.current, json.pairs, Date.now(), 'A');
+        setPaperAccount(paperTick.account);
+        if (paperTick.events.length > 0) {
+          const msg =
+            paperTick.events.length === 1
+              ? `[Paper] ${paperTick.events[0]}`
+              : `[Paper] ${paperTick.events[0]} (+${paperTick.events.length - 1} aksi lainnya)`;
+          setToast(msg);
+          window.setTimeout(() => {
+            setToast((curr) => (curr === msg ? null : curr));
+          }, 3400);
+        }
         // Update triggeredAt on locked plans whenever live price enters or crosses their limit entry zone
         setLockedPlans((prev) => {
           const symbols = Object.keys(prev);
@@ -264,6 +328,48 @@ export function App() {
     }, 2800);
   };
 
+  const handleUpdatePaperConfig = (patch: Partial<PaperConfig>) => {
+    setPaperAccount((prev) => ({
+      ...prev,
+      config: sanitizePaperConfig({ ...prev.config, ...patch }),
+    }));
+  };
+
+  const handleResetPaperAccount = (initialBalance: number) => {
+    setPaperAccount((prev) =>
+      createInitialPaperAccount({ ...prev.config, initialBalance }),
+    );
+    showToast(`Akun Paper Trading direset ke modal $${initialBalance}.`);
+  };
+
+  const handleCancelPaperPending = (orderId: string) => {
+    setPaperAccount((prev) => cancelPendingOrder(prev, orderId, Date.now(), 'CANCELLED'));
+    showToast('Pending Limit Order dibatalkan.');
+  };
+
+  const handleClosePaperPosition = (positionId: string) => {
+    setPaperAccount((prev) => closePositionMarket(prev, positionId, Date.now()));
+    showToast('Posisi Paper Trading ditutup pada harga mark saat ini.');
+  };
+
+  const handleManualPaperOrder = (pair: PairAnalysis) => {
+    const res = placeLimitOrder(paperAccount, pair, 'MANUAL', Date.now());
+    if (res.order) {
+      setPaperAccount(res.account);
+      showToast(
+        `[Paper] Limit ${res.order.direction} ${pair.baseAsset} (${res.order.leverage}x) dipasang @${res.order.limitPrice}`,
+      );
+    } else if (res.error) {
+      showToast(`[Paper] ${res.error}`);
+    }
+  };
+
+  const selectedHasPaper = Boolean(
+    selectedPair &&
+      (paperAccount.openPositions.some((p) => p.symbol === selectedPair.symbol) ||
+        paperAccount.pendingOrders.some((o) => o.symbol === selectedPair.symbol)),
+  );
+
   const handleInstallClick = async () => {
     if (pwa.canInstallNative) {
       const outcome = await pwa.promptInstall();
@@ -400,11 +506,23 @@ export function App() {
               onChangeLeverage={setLeverage}
               onLockPlan={handleLockPlan}
               onUnlockPlan={handleUnlockPlan}
+              onPlacePaperOrder={handleManualPaperOrder}
+              hasPaperPositionOrOrder={selectedHasPaper}
               onCopySuccess={showToast}
               onBackToScanner={() => setMobileView('SCANNER')}
             />
           </div>
         </div>
+
+        {/* Binance Futures-Style Bottom Paper Trading & Backtest Desk */}
+        <PaperTerminal
+          account={paperAccount}
+          onUpdateConfig={handleUpdatePaperConfig}
+          onResetAccount={handleResetPaperAccount}
+          onCancelPending={handleCancelPaperPending}
+          onClosePosition={handleClosePaperPosition}
+          onSelectSymbol={handleSelectSymbol}
+        />
 
         <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-3 pb-6 text-[11px] text-slate-500">
           <span>

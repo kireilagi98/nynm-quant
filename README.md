@@ -56,6 +56,7 @@ Pair tidak bisa masuk grade **Prime (`A+` / `A`)** jika melanggar gerbang kualit
 - **Kunci Plan (Active Plan Tracker):** Klik **Kunci Plan** untuk membekukan angka Entry, SL, TP1, TP2 dari scan pilihan agar tidak ikut berubah saat auto-scan berjalan, sekaligus memantau status live (*WAIT LIMIT / AKTIF / HIT TP1 / HIT TP2 / HIT SL*) di *localStorage*.
 - **Kalkulator Position Size Default SL `\$10`:** Mode default *Fixed SL* (`\$5 / \$10 / \$25 / \$50`) lengkap dengan sakelar ke mode `% Modal` dan pengaman jarak likuidasi (`≤ 25x`).
 - **Progressive Web App (PWA):** Dilengkapi `manifest.webmanifest`, ikon PNG lengkap (`192px`, `512px`, `maskable`, `apple-touch-icon`), serta **Service Worker** (*network-only* untuk `/api/*` agar harga live tidak pernah basi, *cache-first* untuk aset statis, fallback offline untuk shell & Plan Terkunci, dan notifikasi update otomatis).
+- **Paper Trading & Backtest Desk (Layout Binance Futures):** Panel bawah khusus dengan modal default `\$150`, leverage bebas `1x–125x` (Isolated Margin + perhitungan harga likuidasi realistis), maksimal `3` posisi/order simultan, **Auto-Order Limit + TP1 (50% + geser SL ke BE) + TP2 + SL** otomatis saat muncul sinyal **Grade A / A+**, tab **Posisi Aktif / Pending Order / Riwayat Trade**, serta **Backtest Historis Walk-Forward M15** lengkap dengan kurva Equity.
 
 ## Memasang sebagai Aplikasi (PWA)
 

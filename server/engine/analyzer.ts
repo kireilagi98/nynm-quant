@@ -815,6 +815,15 @@ export function analyzePair(
     pillars,
     tradePlan,
     narrative,
+    latestBar:
+      m15.length > 0
+        ? {
+            openTime: m15[m15.length - 1].openTime,
+            high: m15[m15.length - 1].high,
+            low: m15[m15.length - 1].low,
+            close: m15[m15.length - 1].close,
+          }
+        : undefined,
     analyzedAt: Date.now(),
   };
 }

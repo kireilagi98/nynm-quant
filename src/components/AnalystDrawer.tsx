@@ -7,6 +7,7 @@ import {
   CheckSquare,
   Clock,
   Copy,
+  Lightning,
   LockSimple,
   LockSimpleOpen,
   ShieldWarning,
@@ -45,6 +46,8 @@ interface AnalystDrawerProps {
   onChangeLeverage: (v: number) => void;
   onLockPlan: (plan: LockedTradePlan) => void;
   onUnlockPlan: (symbol: string) => void;
+  onPlacePaperOrder?: (pair: PairAnalysis) => void;
+  hasPaperPositionOrOrder?: boolean;
   onCopySuccess: (msg: string) => void;
   onBackToScanner?: () => void;
 }
@@ -73,6 +76,8 @@ export function AnalystDrawer({
   onChangeLeverage,
   onLockPlan,
   onUnlockPlan,
+  onPlacePaperOrder,
+  hasPaperPositionOrOrder,
   onCopySuccess,
   onBackToScanner,
 }: AnalystDrawerProps) {
@@ -285,7 +290,23 @@ export function AnalystDrawer({
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {onPlacePaperOrder && (
+              <button
+                type="button"
+                onClick={() => onPlacePaperOrder(pair)}
+                disabled={!isActionable || hasPaperPositionOrOrder}
+                title={
+                  hasPaperPositionOrOrder
+                    ? 'Pair ini sudah memiliki posisi/pending order aktif di Paper Trading'
+                    : 'Pasang Pending Limit Order + TP1/TP2/SL ke akun Paper Trading'
+                }
+                className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-emerald-400/35 bg-emerald-400/14 px-2.5 py-1.5 text-[11px] font-medium text-emerald-200 transition hover:bg-emerald-400/22 disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <Lightning size={13} weight="fill" />
+                <span>{hasPaperPositionOrOrder ? 'Di Paper' : 'Order Paper'}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={handleToggleLock}

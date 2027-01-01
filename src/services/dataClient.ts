@@ -104,7 +104,8 @@ const browserTransport: BinanceJsonTransport = {
   getLastUsedWeight1m: () => lastBrowserWeight1m,
 };
 
-const browserScanner = createScanner(createBinanceClient(browserTransport), 6);
+export const browserBinanceClient = createBinanceClient(browserTransport);
+const browserScanner = createScanner(browserBinanceClient, 6);
 
 function isJsonResponse(res: Response): boolean {
   const ct = res.headers.get('content-type') || '';

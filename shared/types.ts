@@ -219,6 +219,12 @@ export interface PairAnalysis {
   pillars: PillarScore[];
   tradePlan: TradePlan;
   narrative: PairNarrative;
+  latestBar?: {
+    openTime: number;
+    high: number;
+    low: number;
+    close: number;
+  };
   analyzedAt: number;
 }
 
