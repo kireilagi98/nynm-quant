@@ -1,6 +1,7 @@
 import type { Direction, Grade, SetupArchetype } from './types.js';
 
 export type PaperOrderSource = 'AUTO' | 'MANUAL';
+export type EntryExecutionKind = 'MAKER' | 'TAKER';
 
 export type PaperCloseReason =
   | 'TP2_HIT'
@@ -18,8 +19,8 @@ export interface PaperConfig {
   riskPerTradeUsd: number; // default 5 USDT (~3.33% of $150)
   autoTradeAAPlus: boolean; // auto place Pending Limit on A / A+
   pendingTtlMinutes: number; // auto cancel unfilled pending limit (default 60m = 4 M15 bars)
-  makerFeeRate: number; // Binance Futures default 0.0002 (0.02%)
-  takerFeeRate: number; // Binance Futures default 0.0005 (0.05%)
+  makerFeeRate: number; // Binance USD-M VIP0 default 0.0002 (0.02%), BNB -10% = 0.00018
+  takerFeeRate: number; // Binance USD-M VIP0 default 0.0005 (0.05%), BNB -10% = 0.00045
 }
 
 export interface PaperOrder {
@@ -42,6 +43,7 @@ export interface PaperOrder {
   notionalUsd: number;
   marginUsd: number;
   riskUsd: number;
+  spreadBps: number;
   pricePrecision: number;
   lastMarkPrice: number;
   createdAt: number;
@@ -57,10 +59,11 @@ export interface PaperPosition {
   score: number;
   archetype: SetupArchetype;
   source: PaperOrderSource;
+  entryExecution: EntryExecutionKind;
   leverage: number;
   entryPrice: number;
   initialStopLoss: number;
-  stopLoss: number; // moves to Break-Even after TP1 hit
+  stopLoss: number; // moves to Break-Even (+fees/slippage) after TP1 hit
   tp1: number;
   tp2: number;
   liqPrice: number;
@@ -70,8 +73,11 @@ export interface PaperPosition {
   initialNotionalUsd: number;
   marginUsd: number; // remaining isolated margin
   riskUsd: number;
+  spreadBps: number;
   tp1Hit: boolean;
   realizedPartialPnl: number; // net PnL realized from 50% TP1 close (excluding entryFee)
+  fundingPnlUsd: number; // cumulative funding (+ = received, - = paid)
+  lastFundingSettledAt: number;
   entryFeePaid: number;
   feesPaid: number;
   pricePrecision: number;
@@ -89,6 +95,7 @@ export interface PaperTradeRecord {
   score: number;
   archetype: SetupArchetype;
   source: PaperOrderSource;
+  entryExecution?: EntryExecutionKind;
   leverage: number;
   entryPrice: number;
   exitPrice: number;
@@ -101,6 +108,7 @@ export interface PaperTradeRecord {
   roePct: number;
   rMultiple: number;
   feesPaid: number;
+  fundingPnlUsd?: number;
   pricePrecision: number;
   openedAt: number;
   closedAt: number;
@@ -136,8 +144,22 @@ export interface PaperAccountMetrics {
   winRatePct: number;
   profitFactor: number;
   totalFeesPaid: number;
+  totalFundingPnl: number;
   maxDrawdownPct: number;
   liquidationsCount: number;
+}
+
+export interface LiveQuoteFallback {
+  symbol: string;
+  markPrice: number;
+  fundingRate: number;
+  spreadBps?: number;
+  latestBar?: {
+    openTime: number;
+    high: number;
+    low: number;
+    close: number;
+  };
 }
 
 export interface BacktestConfig {
@@ -145,6 +167,8 @@ export interface BacktestConfig {
   leverage: number;
   maxPositions: number;
   riskPerTradeUsd: number;
+  makerFeeRate?: number;
+  takerFeeRate?: number;
   days: 3 | 5 | 7;
   universeLimit: 8 | 12 | 16;
   minGrade: 'A' | 'B'; // 'A' = A+ & A only; 'B' = A+, A, B

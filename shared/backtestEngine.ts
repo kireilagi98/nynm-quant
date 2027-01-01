@@ -3,6 +3,7 @@ import type {
   BinanceClient,
   BookTickerItem,
   DepthSnapshot,
+  FundingRatePoint,
   PremiumIndexItem,
   SymbolMeta,
   Ticker24h,
@@ -39,8 +40,39 @@ interface SymbolHistory {
   m15ByOpenTime: Map<number, number>;
   h1: Candle[];
   h4: Candle[];
+  fundingHistory: FundingRatePoint[];
   spreadFrac: number;
   baseDepthRatio: { bids: [number, number][]; asks: [number, number][] };
+}
+
+function findLatestFundingRate(history: FundingRatePoint[], timeLimit: number): number {
+  let lo = 0;
+  let hi = history.length - 1;
+  let best = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (history[mid].fundingTime <= timeLimit) {
+      best = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return best >= 0 ? history[best].fundingRate : 0.0001;
+}
+
+function findFundingEventInBar(
+  history: FundingRatePoint[],
+  openTime: number,
+  closeTime: number,
+): FundingRatePoint | undefined {
+  for (let i = 0; i < history.length; i++) {
+    const f = history[i];
+    if (f.fundingTime > openTime && f.fundingTime <= closeTime) {
+      return f;
+    }
+  }
+  return undefined;
 }
 
 const WARMUP_M15_BARS = 120;
@@ -139,7 +171,7 @@ function buildSyntheticSnapshots(
       symbol: hist.meta.symbol,
       markPrice: bar.close,
       indexPrice: bar.close,
-      lastFundingRate: 0.0001, // Neutral historical funding baseline (0.01% / 8h)
+      lastFundingRate: findLatestFundingRate(hist.fundingHistory, bar.closeTime),
       nextFundingTime: bar.closeTime + 4 * 3_600_000,
     },
     bookTicker: {
@@ -217,11 +249,12 @@ export async function runHistoricalBacktest(
     const book = bookMap.get(symbol);
     if (!meta || !book) return;
 
-    const [m15, h1, h4, depth] = await Promise.all([
+    const [m15, h1, h4, depth, fundingHistory] = await Promise.all([
       client.getKlines(symbol, '15m', m15Limit, signal),
       client.getKlines(symbol, '1h', h1Limit, signal),
       client.getKlines(symbol, '4h', h4Limit, signal),
       client.getOrderbookDepth(symbol, 20, signal).catch(() => null),
+      client.getFundingRateHistory(symbol, 30, signal).catch(() => []),
     ]);
 
     const mid = book.bidPrice > 0 && book.askPrice > 0 ? (book.bidPrice + book.askPrice) / 2 : 1;
@@ -247,6 +280,7 @@ export async function runHistoricalBacktest(
       m15ByOpenTime,
       h1,
       h4,
+      fundingHistory,
       spreadFrac,
       baseDepthRatio,
     });
@@ -282,6 +316,8 @@ export async function runHistoricalBacktest(
     leverage: config.leverage,
     maxPositions: config.maxPositions,
     riskPerTradeUsd: config.riskPerTradeUsd,
+    makerFeeRate: config.makerFeeRate ?? 0.0002,
+    takerFeeRate: config.takerFeeRate ?? 0.0005,
     autoTradeAAPlus: true,
     pendingTtlMinutes: config.pendingTtlBars * 15,
   });
@@ -321,10 +357,19 @@ export async function runHistoricalBacktest(
         continue;
       }
       const bar = symHist.m15[symIdx];
+      const fundingEvt = findFundingEventInBar(symHist.fundingHistory, bar.openTime, bar.closeTime);
       const res = evaluatePositionAgainstBar(
         wallet,
         pos,
-        { open: bar.open, high: bar.high, low: bar.low, close: bar.close, time: bar.closeTime },
+        {
+          open: bar.open,
+          high: bar.high,
+          low: bar.low,
+          close: bar.close,
+          time: bar.closeTime,
+          fundingRate: fundingEvt?.fundingRate,
+          fundingEventTime: fundingEvt?.fundingTime,
+        },
         account.config,
         true,
       );
@@ -521,9 +566,10 @@ export async function runHistoricalBacktest(
   const pairBreakdown = Array.from(byPair.values()).sort((a, b) => b.netPnlUsd - a.netPnlUsd);
 
   const notes: string[] = [
-    'Walk-forward ketat tanpa future leakage: setiap keputusan hanya memakai candle M15/H1/H4 yang sudah tertutup pada timestamp tersebut.',
-    'Urutan eksekusi konservatif per candle: cek Likuidasi → Stop Loss/BE → TP1 (50% + geser SL ke BE) → TP2 (50% runner). Fee Maker 0.02% & Taker 0.05% dihitung.',
-    'Keterbatasan data historis publik Binance: struktur harga, EMA/VWAP/ATR/ADX/ER, Wick Noise, RVOL, dan Real Taker CVD 100% historis asli; orderbook depth memakai baseline spread saat ini dan OI/funding historis memakai baseline netral.',
+    'Walk-forward ketat tanpa future leakage: setiap keputusan hanya memakai candle M15/H1/H4 & funding rate yang sudah tertutup pada timestamp tersebut.',
+    `Biaya eksekusi realistis ala Binance USD-M: Maker ${(account.config.makerFeeRate * 100).toFixed(3)}% (resting Limit & TP1/TP2), Taker ${(account.config.takerFeeRate * 100).toFixed(3)}% + slippage pasar (Stop-Market SL/BE & marketable limit), serta Funding Rate historis asli per 8 jam.`,
+    'Urutan eksekusi konservatif per candle: Funding 8j → Likuidasi → Stop Loss/BE → TP1 (50% + geser SL ke BE penutup fee/slippage) → TP2 (50% runner).',
+    'Keterbatasan data historis publik Binance: struktur harga, EMA/VWAP/ATR/ADX/ER, Wick Noise, RVOL, Real Taker CVD, dan Funding Rate 100% historis asli; orderbook depth memakai baseline spread saat ini dan OI historis memakai baseline netral.',
   ];
   if (account.openPositions.length > 0) {
     notes.push(

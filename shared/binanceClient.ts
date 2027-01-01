@@ -52,6 +52,11 @@ export interface TakerRatioPoint {
   sellVol: number;
 }
 
+export interface FundingRatePoint {
+  fundingTime: number;
+  fundingRate: number;
+}
+
 export class BinanceHttpError extends Error {
   statusCode: number;
   constructor(statusCode: number, message: string) {
@@ -91,6 +96,11 @@ export interface BinanceClient {
     limit?: number,
     signal?: AbortSignal,
   ): Promise<TakerRatioPoint[]>;
+  getFundingRateHistory(
+    symbol: string,
+    limit?: number,
+    signal?: AbortSignal,
+  ): Promise<FundingRatePoint[]>;
 }
 
 const EXCLUDED_BASE_ASSETS = new Set([
@@ -360,6 +370,34 @@ export function createBinanceClient(transport: BinanceJsonTransport): BinanceCli
           buyVol: Number(r.buyVol),
           sellVol: Number(r.sellVol),
         }));
+      } catch (err) {
+        if ((err as Error)?.name === 'AbortError') throw err;
+        return [];
+      }
+    },
+
+    async getFundingRateHistory(
+      symbol: string,
+      limit = 25,
+      signal?: AbortSignal,
+    ): Promise<FundingRatePoint[]> {
+      interface RawFunding {
+        fundingTime: number;
+        fundingRate: string;
+      }
+      try {
+        const raw = await fetchJson<RawFunding[]>(
+          `/fapi/v1/fundingRate?symbol=${encodeURIComponent(symbol)}&limit=${limit}`,
+          0,
+          signal,
+        );
+        return raw
+          .map((r) => ({
+            fundingTime: Number(r.fundingTime),
+            fundingRate: Number(r.fundingRate),
+          }))
+          .filter((r) => Number.isFinite(r.fundingTime) && Number.isFinite(r.fundingRate))
+          .sort((a, b) => a.fundingTime - b.fundingTime);
       } catch (err) {
         if ((err as Error)?.name === 'AbortError') throw err;
         return [];

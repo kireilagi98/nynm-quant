@@ -410,7 +410,16 @@ function TradeHistoryRows({
                         {r.rMultiple.toFixed(2)}R
                       </td>
                       <td className="num whitespace-nowrap px-3 py-2 text-right text-[10px] text-slate-400">
-                        ${r.feesPaid.toFixed(3)} · {formatDurationShort(r.closedAt - r.openedAt)}
+                        <div>
+                          Fee ${r.feesPaid.toFixed(3)}
+                          {r.fundingPnlUsd && Math.abs(r.fundingPnlUsd) >= 0.001
+                            ? ` · Fund ${formatUsdSigned(r.fundingPnlUsd)}`
+                            : ''}
+                        </div>
+                        <div className="text-[9px] text-slate-500">
+                          {r.entryExecution ? `${r.entryExecution} · ` : ''}
+                          {formatDurationShort(r.closedAt - r.openedAt)}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -487,6 +496,8 @@ export function PaperTerminal({
       leverage: account.config.leverage,
       maxPositions: account.config.maxPositions,
       riskPerTradeUsd: account.config.riskPerTradeUsd,
+      makerFeeRate: account.config.makerFeeRate,
+      takerFeeRate: account.config.takerFeeRate,
       days: btDays,
       universeLimit: btUniverse,
       minGrade: btMinGrade,
@@ -521,18 +532,18 @@ export function PaperTerminal({
     setBtProgress(null);
   };
 
+  const hasActivity =
+    account.openPositions.length > 0 ||
+    account.pendingOrders.length > 0 ||
+    account.history.length > 0;
+
   const commitBalanceDraft = () => {
     const parsed = Number(balDraft);
     const clamped = Number.isFinite(parsed) && parsed >= 10 ? Math.min(1_000_000, parsed) : 150;
     setBalDraft(String(clamped));
-    if (
-      account.openPositions.length === 0 &&
-      account.pendingOrders.length === 0 &&
-      account.history.length === 0
-    ) {
+    // Only auto-apply when account is clean; if trades exist, require explicit Reset so PnL is never corrupted
+    if (!hasActivity && clamped !== account.config.initialBalance) {
       onResetAccount(clamped);
-    } else {
-      onUpdateConfig({ initialBalance: clamped });
     }
   };
 
@@ -696,168 +707,208 @@ export function PaperTerminal({
           </div>
 
           <div className="rounded-lg border border-white/[0.06] bg-[#11161F] px-3 py-2">
-            <div className="text-[10px] uppercase tracking-wider text-slate-500">Max DD / Fee</div>
+            <div className="text-[10px] uppercase tracking-wider text-slate-500">Max DD / Biaya</div>
             <div className="num mt-0.5 text-sm font-semibold text-amber-200">
               -{metrics.maxDrawdownPct.toFixed(2)}%
             </div>
             <div className="num text-[10px] text-slate-500">
               Fee ${metrics.totalFeesPaid.toFixed(2)}
+              {Math.abs(metrics.totalFundingPnl) >= 0.005
+                ? ` · Fund ${formatUsdSigned(metrics.totalFundingPnl)}`
+                : ''}
               {metrics.liquidationsCount > 0 ? ` · ${metrics.liquidationsCount} Liq` : ''}
             </div>
           </div>
         </div>
 
-        {/* Collapsible Parameter Controls (Modal, Free Leverage 1-125x, Risk $, Max Positions) */}
+        {/* Collapsible Parameter Controls (Modal, Free Leverage 1-125x, Risk $, Max Positions, Binance Fee Tier) */}
         {settingsOpen && (
-          <div className="mt-3 grid grid-cols-1 gap-2.5 rounded-xl border border-teal-400/20 bg-[#11161F] p-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
-            <div>
-              <label htmlFor="paper-bal" className="block text-[10px] font-medium text-slate-400">
-                Modal Awal (USDT)
-              </label>
-              <div className="mt-1 flex items-center gap-1">
-                <input
-                  id="paper-bal"
-                  type="text"
-                  inputMode="decimal"
-                  value={balDraft}
-                  onChange={(e) => setBalDraft(sanitizePositiveDecimal(e.target.value))}
-                  onBlur={commitBalanceDraft}
-                  className="num w-full rounded-lg border border-white/10 bg-[#0D1118] px-2.5 py-1.5 text-xs text-slate-100 focus:border-teal-400/50 focus:outline-none"
-                />
-                {[150, 500, 1000].map((v) => (
-                  <button
-                    key={v}
-                    type="button"
-                    onClick={() => {
-                      setBalDraft(String(v));
-                      if (
-                        account.openPositions.length === 0 &&
-                        account.pendingOrders.length === 0 &&
-                        account.history.length === 0
-                      ) {
-                        onResetAccount(v);
-                      } else {
-                        onUpdateConfig({ initialBalance: v });
-                      }
-                    }}
-                    className={`num cursor-pointer rounded-md border px-1.5 py-1 text-[10px] ${
-                      account.config.initialBalance === v
-                        ? 'border-teal-400/40 bg-teal-400/15 text-teal-200'
-                        : 'border-white/10 bg-[#161C27] text-slate-400'
-                    }`}
-                  >
-                    ${v}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <div className="flex items-center justify-between text-[10px]">
-                <label htmlFor="paper-lev" className="font-medium text-slate-400">
-                  Leverage Bebas (1–125x)
-                </label>
-                {account.config.leverage >= 35 && (
-                  <span className="text-amber-300">Rawan Liq &lt; SL</span>
-                )}
-              </div>
-              <div className="mt-1 flex items-center gap-1">
-                <input
-                  id="paper-lev"
-                  type="text"
-                  inputMode="numeric"
-                  value={levDraft}
-                  onChange={(e) => setLevDraft(e.target.value.replace(/[^0-9]/g, ''))}
-                  onBlur={commitLevDraft}
-                  className="num w-16 shrink-0 rounded-lg border border-white/10 bg-[#0D1118] px-2 py-1.5 text-xs text-slate-100 focus:border-teal-400/50 focus:outline-none"
-                />
-                {[5, 10, 20, 50, 100].map((lv) => (
-                  <button
-                    key={lv}
-                    type="button"
-                    onClick={() => {
-                      setLevDraft(String(lv));
-                      onUpdateConfig({ leverage: lv });
-                    }}
-                    className={`num cursor-pointer rounded-md border px-1.5 py-1 text-[10px] ${
-                      account.config.leverage === lv
-                        ? 'border-teal-400/40 bg-teal-400/15 text-teal-200'
-                        : 'border-white/10 bg-[#161C27] text-slate-400'
-                    }`}
-                  >
-                    {lv}x
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <label htmlFor="paper-risk" className="block text-[10px] font-medium text-slate-400">
-                Risiko SL per Trade (USDT)
-              </label>
-              <div className="mt-1 flex items-center gap-1">
-                <input
-                  id="paper-risk"
-                  type="text"
-                  inputMode="decimal"
-                  value={riskDraft}
-                  onChange={(e) => setRiskDraft(sanitizePositiveDecimal(e.target.value))}
-                  onBlur={commitRiskDraft}
-                  className="num w-16 shrink-0 rounded-lg border border-white/10 bg-[#0D1118] px-2 py-1.5 text-xs text-slate-100 focus:border-teal-400/50 focus:outline-none"
-                />
-                {[3, 5, 10, 15].map((rk) => (
-                  <button
-                    key={rk}
-                    type="button"
-                    onClick={() => {
-                      setRiskDraft(String(rk));
-                      onUpdateConfig({ riskPerTradeUsd: rk });
-                    }}
-                    className={`num cursor-pointer rounded-md border px-1.5 py-1 text-[10px] ${
-                      account.config.riskPerTradeUsd === rk
-                        ? 'border-teal-400/40 bg-teal-400/15 text-teal-200'
-                        : 'border-white/10 bg-[#161C27] text-slate-400'
-                    }`}
-                  >
-                    ${rk}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
+          <div className="mt-3 space-y-2.5 rounded-xl border border-teal-400/20 bg-[#11161F] p-3 text-xs">
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
               <div>
-                <label htmlFor="paper-maxpos" className="block text-[10px] font-medium text-slate-400">
-                  Max Posisi
-                </label>
-                <select
-                  id="paper-maxpos"
-                  value={account.config.maxPositions}
-                  onChange={(e) => onUpdateConfig({ maxPositions: Number(e.target.value) })}
-                  className="num mt-1 w-full cursor-pointer rounded-lg border border-white/10 bg-[#0D1118] px-2 py-1.5 text-xs text-slate-100"
-                >
-                  {[1, 2, 3, 4, 5].map((n) => (
-                    <option key={n} value={n}>
-                      Maks {n}
-                    </option>
+                <div className="flex items-center justify-between text-[10px]">
+                  <label htmlFor="paper-bal" className="font-medium text-slate-400">
+                    Modal Awal (USDT)
+                  </label>
+                  {hasActivity && Number(balDraft) !== account.config.initialBalance && (
+                    <button
+                      type="button"
+                      onClick={() => onResetAccount(Number(balDraft) >= 10 ? Number(balDraft) : 150)}
+                      className="cursor-pointer font-semibold text-teal-300 hover:underline"
+                    >
+                      Terapkan (Reset)
+                    </button>
+                  )}
+                </div>
+                <div className="mt-1 flex items-center gap-1">
+                  <input
+                    id="paper-bal"
+                    type="text"
+                    inputMode="decimal"
+                    value={balDraft}
+                    onChange={(e) => setBalDraft(sanitizePositiveDecimal(e.target.value))}
+                    onBlur={commitBalanceDraft}
+                    className="num w-full rounded-lg border border-white/10 bg-[#0D1118] px-2.5 py-1.5 text-xs text-slate-100 focus:border-teal-400/50 focus:outline-none"
+                  />
+                  {[150, 500, 1000].map((v) => (
+                    <button
+                      key={v}
+                      type="button"
+                      onClick={() => {
+                        setBalDraft(String(v));
+                        if (!hasActivity) onResetAccount(v);
+                      }}
+                      className={`num cursor-pointer rounded-md border px-1.5 py-1 text-[10px] ${
+                        Number(balDraft) === v
+                          ? 'border-teal-400/40 bg-teal-400/15 text-teal-200'
+                          : 'border-white/10 bg-[#161C27] text-slate-400'
+                      }`}
+                    >
+                      ${v}
+                    </button>
                   ))}
-                </select>
+                </div>
               </div>
+
               <div>
-                <label htmlFor="paper-ttl" className="block text-[10px] font-medium text-slate-400">
-                  TTL Pending
-                </label>
-                <select
-                  id="paper-ttl"
-                  value={account.config.pendingTtlMinutes}
-                  onChange={(e) => onUpdateConfig({ pendingTtlMinutes: Number(e.target.value) })}
-                  className="num mt-1 w-full cursor-pointer rounded-lg border border-white/10 bg-[#0D1118] px-2 py-1.5 text-xs text-slate-100"
-                >
-                  <option value={30}>30m (2b)</option>
-                  <option value={60}>60m (4b)</option>
-                  <option value={120}>2j (8b)</option>
-                </select>
+                <div className="flex items-center justify-between text-[10px]">
+                  <label htmlFor="paper-lev" className="font-medium text-slate-400">
+                    Leverage Bebas (1–125x)
+                  </label>
+                  {account.config.leverage >= 35 && (
+                    <span className="text-amber-300">Rawan Liq &lt; SL</span>
+                  )}
+                </div>
+                <div className="mt-1 flex items-center gap-1">
+                  <input
+                    id="paper-lev"
+                    type="text"
+                    inputMode="numeric"
+                    value={levDraft}
+                    onChange={(e) => setLevDraft(e.target.value.replace(/[^0-9]/g, ''))}
+                    onBlur={commitLevDraft}
+                    className="num w-16 shrink-0 rounded-lg border border-white/10 bg-[#0D1118] px-2 py-1.5 text-xs text-slate-100 focus:border-teal-400/50 focus:outline-none"
+                  />
+                  {[5, 10, 20, 50, 100].map((lv) => (
+                    <button
+                      key={lv}
+                      type="button"
+                      onClick={() => {
+                        setLevDraft(String(lv));
+                        onUpdateConfig({ leverage: lv });
+                      }}
+                      className={`num cursor-pointer rounded-md border px-1.5 py-1 text-[10px] ${
+                        account.config.leverage === lv
+                          ? 'border-teal-400/40 bg-teal-400/15 text-teal-200'
+                          : 'border-white/10 bg-[#161C27] text-slate-400'
+                      }`}
+                    >
+                      {lv}x
+                    </button>
+                  ))}
+                </div>
               </div>
+
+              <div>
+                <label htmlFor="paper-risk" className="block text-[10px] font-medium text-slate-400">
+                  Risiko SL per Trade (USDT)
+                </label>
+                <div className="mt-1 flex items-center gap-1">
+                  <input
+                    id="paper-risk"
+                    type="text"
+                    inputMode="decimal"
+                    value={riskDraft}
+                    onChange={(e) => setRiskDraft(sanitizePositiveDecimal(e.target.value))}
+                    onBlur={commitRiskDraft}
+                    className="num w-16 shrink-0 rounded-lg border border-white/10 bg-[#0D1118] px-2 py-1.5 text-xs text-slate-100 focus:border-teal-400/50 focus:outline-none"
+                  />
+                  {[3, 5, 10, 15].map((rk) => (
+                    <button
+                      key={rk}
+                      type="button"
+                      onClick={() => {
+                        setRiskDraft(String(rk));
+                        onUpdateConfig({ riskPerTradeUsd: rk });
+                      }}
+                      className={`num cursor-pointer rounded-md border px-1.5 py-1 text-[10px] ${
+                        account.config.riskPerTradeUsd === rk
+                          ? 'border-teal-400/40 bg-teal-400/15 text-teal-200'
+                          : 'border-white/10 bg-[#161C27] text-slate-400'
+                      }`}
+                    >
+                      ${rk}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label htmlFor="paper-maxpos" className="block text-[10px] font-medium text-slate-400">
+                    Max Posisi
+                  </label>
+                  <select
+                    id="paper-maxpos"
+                    value={account.config.maxPositions}
+                    onChange={(e) => onUpdateConfig({ maxPositions: Number(e.target.value) })}
+                    className="num mt-1 w-full cursor-pointer rounded-lg border border-white/10 bg-[#0D1118] px-2 py-1.5 text-xs text-slate-100"
+                  >
+                    {[1, 2, 3, 4, 5].map((n) => (
+                      <option key={n} value={n}>
+                        Maks {n}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="paper-ttl" className="block text-[10px] font-medium text-slate-400">
+                    TTL Pending
+                  </label>
+                  <select
+                    id="paper-ttl"
+                    value={account.config.pendingTtlMinutes}
+                    onChange={(e) => onUpdateConfig({ pendingTtlMinutes: Number(e.target.value) })}
+                    className="num mt-1 w-full cursor-pointer rounded-lg border border-white/10 bg-[#0D1118] px-2 py-1.5 text-xs text-slate-100"
+                  >
+                    <option value={30}>30m (2b)</option>
+                    <option value={60}>60m (4b)</option>
+                    <option value={120}>2j (8b)</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            {/* Real Binance Fee Tier & Realism Disclosure */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-2 text-[10px]">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-slate-400">Skema Fee Binance USD-M:</span>
+                <button
+                  type="button"
+                  onClick={() => onUpdateConfig({ makerFeeRate: 0.0002, takerFeeRate: 0.0005 })}
+                  className={`num cursor-pointer rounded-md border px-2 py-0.5 font-medium ${
+                    Math.abs(account.config.makerFeeRate - 0.0002) < 1e-6
+                      ? 'border-teal-400/40 bg-teal-400/15 text-teal-200'
+                      : 'border-white/10 bg-[#161C27] text-slate-400'
+                  }`}
+                >
+                  Regular VIP0 (0.02% / 0.05%)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onUpdateConfig({ makerFeeRate: 0.00018, takerFeeRate: 0.00045 })}
+                  className={`num cursor-pointer rounded-md border px-2 py-0.5 font-medium ${
+                    Math.abs(account.config.makerFeeRate - 0.00018) < 1e-6
+                      ? 'border-teal-400/40 bg-teal-400/15 text-teal-200'
+                      : 'border-white/10 bg-[#161C27] text-slate-400'
+                  }`}
+                >
+                  Diskon BNB -10% (0.018% / 0.045%)
+                </button>
+              </div>
+              <span className="num text-slate-500">
+                Slippage SL/Market ~2–4 bps · Funding 8j Real · Isolated MMR 0.5%
+              </span>
             </div>
           </div>
         )}
@@ -1090,6 +1141,12 @@ export function PaperTerminal({
                               >
                                 {formatUsdSigned(upnl)} ({roePct >= 0 ? '+' : ''}
                                 {roePct.toFixed(1)}%)
+                              </div>
+                              <div className="text-[10px] text-slate-500">
+                                {pos.entryExecution} · Fee -${pos.feesPaid.toFixed(2)}
+                                {Math.abs(pos.fundingPnlUsd) >= 0.005
+                                  ? ` · Fund ${formatUsdSigned(pos.fundingPnlUsd)}`
+                                  : ''}
                               </div>
                               {pos.tp1Hit && (
                                 <div className="text-[10px] text-teal-300">
@@ -1517,12 +1574,12 @@ export function PaperTerminal({
                   </div>
 
                   <div className="rounded-lg border border-white/[0.06] bg-[#10151E] px-3 py-2">
-                    <div className="text-[10px] uppercase text-slate-500">Total Fee / Waktu</div>
+                    <div className="text-[10px] uppercase text-slate-500">Fee &amp; Funding</div>
                     <div className="num mt-0.5 text-sm font-bold text-slate-200">
                       ${btResult.metrics.totalFeesPaid.toFixed(2)}
                     </div>
                     <div className="num text-[10px] text-slate-400">
-                      {btResult.barsSimulated} bar · {(btResult.durationMs / 1000).toFixed(1)}d
+                      Fund {formatUsdSigned(btResult.metrics.totalFundingPnl)} · {(btResult.durationMs / 1000).toFixed(1)}d
                     </div>
                   </div>
                 </div>

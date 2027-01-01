@@ -246,4 +246,120 @@ describe('NYNM Paper Trading & Backtest Engine', () => {
     expect(executed.length).toBe(1);
     expect(closed.walletBalance - 150).toBeCloseTo(executed[0].netPnlUsd, 6);
   });
+
+  it('distinguishes resting MAKER (0.02%, 0 slip) vs immediate marketable TAKER (0.05% + slip) fills', () => {
+    const acc = createInitialPaperAccount({ initialBalance: 150, leverage: 10, riskPerTradeUsd: 5 });
+    const placed = placeLimitOrder(acc, makeMockPair({ markPrice: 100.5, spreadBps: 4.0 }), 'AUTO', 10_000);
+
+    // Resting fill: bar opens above limit (100.4 > 100) then dips to 99.9 -> MAKER @ exact 100
+    const makerFill = evaluatePendingOrderAgainstBar(
+      placed.account.walletBalance,
+      placed.order!,
+      { open: 100.4, high: 100.5, low: 99.9, close: 100.2, time: 20_000 },
+      placed.account.config,
+    );
+    expect(makerFill.openedPosition!.entryExecution).toBe('MAKER');
+    expect(makerFill.openedPosition!.entryPrice).toBe(100);
+    expect(makerFill.openedPosition!.entryFeePaid).toBeCloseTo(
+      makerFill.openedPosition!.initialNotionalUsd * 0.0002,
+      6,
+    );
+
+    // Marketable fill: bar opens BELOW buy limit (99.8 <= 100) -> TAKER (0.05% + half-spread slip capped at limit)
+    const takerFill = evaluatePendingOrderAgainstBar(
+      placed.account.walletBalance,
+      placed.order!,
+      { open: 99.8, high: 100.1, low: 99.7, close: 100.0, time: 20_000 },
+      placed.account.config,
+    );
+    expect(takerFill.openedPosition!.entryExecution).toBe('TAKER');
+    expect(takerFill.openedPosition!.entryPrice).toBeGreaterThan(99.8);
+    expect(takerFill.openedPosition!.entryPrice).toBeLessThanOrEqual(100);
+    expect(takerFill.openedPosition!.entryFeePaid).toBeCloseTo(
+      takerFill.openedPosition!.initialNotionalUsd * 0.0005,
+      6,
+    );
+  });
+
+  it('settles real 8-hour Binance funding fees (LONG pays positive, SHORT receives) and conserves balance', () => {
+    const start = createInitialPaperAccount({ initialBalance: 150, leverage: 10, riskPerTradeUsd: 5 });
+    const t0 = 8 * 3_600_000 - 900_000; // 07:45 UTC (15m before 08:00 UTC funding)
+    const tFunding = 8 * 3_600_000; // exact 08:00 UTC funding
+    const placed = placeLimitOrder(start, makeMockPair(), 'AUTO', t0 - 300_000);
+
+    const fill = evaluatePendingOrderAgainstBar(
+      placed.account.walletBalance,
+      placed.order!,
+      { open: 100.4, high: 100.5, low: 99.9, close: 100.2, time: t0 },
+      placed.account.config,
+    );
+
+    // Cross 08:00 UTC with +0.05% (0.0005) funding rate -> LONG pays funding
+    const funded = evaluatePositionAgainstBar(
+      fill.walletBalance,
+      fill.openedPosition!,
+      {
+        open: 100.2,
+        high: 100.5,
+        low: 100.0,
+        close: 100.3,
+        time: tFunding + 60_000,
+        fundingRate: 0.0005,
+        fundingEventTime: tFunding,
+      },
+      placed.account.config,
+      true,
+    );
+    expect(funded.position).not.toBeNull();
+    expect(funded.position!.fundingPnlUsd).toBeLessThan(0);
+
+    // Now stop out with realistic SL slippage & verify exact penny-perfect conservation including funding!
+    const stopped = evaluatePositionAgainstBar(
+      funded.walletBalance,
+      funded.position!,
+      { open: 100.0, high: 100.0, low: 98.8, close: 98.9, time: tFunding + 900_000 },
+      placed.account.config,
+      true,
+    );
+    expect(stopped.closedRecord!.reason).toBe('SL_HIT');
+    expect(stopped.closedRecord!.exitPrice).toBeLessThan(99); // adverse SL slippage applied!
+    expect(stopped.closedRecord!.fundingPnlUsd).toBeCloseTo(funded.position!.fundingPnlUsd, 6);
+    expect(stopped.walletBalance - 150).toBeCloseTo(stopped.closedRecord!.netPnlUsd, 6);
+  });
+
+  it('prevents 125x negative available margin, pre-order phantom wick fills, and zombie dropped symbols', () => {
+    // 1. 125x max sizing keeps availableBalance >= 0 even after Taker fee
+    const acc125 = createInitialPaperAccount({ initialBalance: 150, leverage: 125, riskPerTradeUsd: 1000 });
+    const sizing125 = computeOrderSizing(acc125.config, 150, 'LONG', 100, 99, 2.0);
+    expect(sizing125).not.toBeNull();
+    const worstCost = sizing125!.marginUsd + sizing125!.notionalUsd * (2 * acc125.config.takerFeeRate);
+    expect(worstCost).toBeLessThanOrEqual(150.00001);
+
+    // 2. Pre-order phantom wick guard: candle opened BEFORE order.createdAt must NOT trigger fill
+    const acc = createInitialPaperAccount({ initialBalance: 150, leverage: 10, riskPerTradeUsd: 5 });
+    const placed = placeLimitOrder(acc, makeMockPair({ markPrice: 100.5 }), 'MANUAL', 100_000);
+    const pairWithOldCandle = makeMockPair({
+      markPrice: 100.5,
+      latestBar: { openTime: 90_000, high: 100.8, low: 99.5, close: 100.5 }, // opened 10s BEFORE order!
+    });
+    const tickOld = processLiveScanTick(placed.account, [pairWithOldCandle], 105_000);
+    expect(tickOld.account.openPositions.length).toBe(0);
+    expect(tickOld.account.pendingOrders.length).toBe(1);
+
+    // 3. Zombie-position prevention: symbol missing from Top-30 scan still updates via fallbackQuotes
+    const fallback = new Map([
+      [
+        'SOLUSDT',
+        {
+          symbol: 'SOLUSDT',
+          markPrice: 99.9,
+          fundingRate: 0.0001,
+          latestBar: { openTime: 110_000, high: 100.4, low: 99.9, close: 99.9 },
+        },
+      ],
+    ]);
+    const tickFallback = processLiveScanTick(tickOld.account, [], 115_000, 'A', fallback);
+    expect(tickFallback.account.openPositions.length).toBe(1);
+    expect(tickFallback.account.openPositions[0].markPrice).toBe(99.9);
+  });
 });

@@ -19,7 +19,7 @@ import {
   sanitizePaperConfig,
 } from '../shared/paperEngine';
 import { usePwa } from './hooks/usePwa';
-import { fetchMarketScan } from './services/dataClient';
+import { fetchFallbackQuotes, fetchMarketScan } from './services/dataClient';
 import { TopBar } from './components/TopBar';
 import { RegimeStrip } from './components/RegimeStrip';
 import { LockedPlansBar } from './components/LockedPlansBar';
@@ -71,8 +71,23 @@ function readStoredPaperAccount(): PaperAccountState {
       walletBalance: Number.isFinite(parsed.walletBalance) ? parsed.walletBalance : config.initialBalance,
       peakEquity: Number.isFinite(parsed.peakEquity) ? parsed.peakEquity! : config.initialBalance,
       maxDrawdownPct: Number.isFinite(parsed.maxDrawdownPct) ? parsed.maxDrawdownPct! : 0,
-      pendingOrders: Array.isArray(parsed.pendingOrders) ? parsed.pendingOrders : [],
-      openPositions: Array.isArray(parsed.openPositions) ? parsed.openPositions : [],
+      pendingOrders: Array.isArray(parsed.pendingOrders)
+        ? parsed.pendingOrders.map((o) => ({
+            ...o,
+            spreadBps: Number.isFinite(o.spreadBps) ? o.spreadBps : 2.0,
+          }))
+        : [],
+      openPositions: Array.isArray(parsed.openPositions)
+        ? parsed.openPositions.map((p) => ({
+            ...p,
+            entryExecution: p.entryExecution ?? 'MAKER',
+            spreadBps: Number.isFinite(p.spreadBps) ? p.spreadBps : 2.0,
+            fundingPnlUsd: Number.isFinite(p.fundingPnlUsd) ? p.fundingPnlUsd : 0,
+            lastFundingSettledAt: Number.isFinite(p.lastFundingSettledAt)
+              ? p.lastFundingSettledAt
+              : p.openedAt,
+          }))
+        : [],
       history: Array.isArray(parsed.history) ? parsed.history : [],
       symbolCooldownUntil:
         parsed.symbolCooldownUntil && typeof parsed.symbolCooldownUntil === 'object'
@@ -168,8 +183,30 @@ export function App() {
         );
         if (seq !== scanSeqRef.current) return;
         setScanData(json);
-        // Update live Paper Trading desk (fills, SL/TP1/TP2, & Auto A/A+ Pending Limit up to max 3 slots)
-        const paperTick = processLiveScanTick(paperAccountRef.current, json.pairs, Date.now(), 'A');
+        // Prevent zombie positions: fetch live quotes for any active/pending symbol that fell outside Top-N scan
+        const scannedSet = new Set(json.pairs.map((p) => p.symbol));
+        const activeAccount = paperAccountRef.current;
+        const missingPaperSymbols = Array.from(
+          new Set([
+            ...activeAccount.openPositions.map((p) => p.symbol),
+            ...activeAccount.pendingOrders.map((o) => o.symbol),
+          ]),
+        ).filter((sym) => !scannedSet.has(sym));
+
+        const fallbackQuotes =
+          missingPaperSymbols.length > 0
+            ? await fetchFallbackQuotes(missingPaperSymbols, controller.signal)
+            : undefined;
+        if (seq !== scanSeqRef.current) return;
+
+        // Update live Paper Trading desk (fills, SL/TP1/TP2, 8h funding, & Auto A/A+ Pending Limit up to max 3 slots)
+        const paperTick = processLiveScanTick(
+          paperAccountRef.current,
+          json.pairs,
+          Date.now(),
+          'A',
+          fallbackQuotes,
+        );
         setPaperAccount(paperTick.account);
         if (paperTick.events.length > 0) {
           const msg =

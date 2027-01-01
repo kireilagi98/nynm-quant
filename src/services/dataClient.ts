@@ -1,4 +1,5 @@
 import type { PairDetailChartResponse, ScanParams, ScanResponse } from '../../shared/types';
+import type { LiveQuoteFallback } from '../../shared/paperTypes';
 import {
   BinanceHttpError,
   createBinanceClient,
@@ -171,4 +172,50 @@ export async function fetchPairChart(
   }
 
   return browserScanner.getPairDetailChart(symbol, signal);
+}
+
+/**
+ * Fetches live markPrice, fundingRate, and latest M15 candle for open/pending paper symbols
+ * that dropped out of the Top-N volume universe, preventing zombie/frozen positions.
+ */
+export async function fetchFallbackQuotes(
+  symbols: string[],
+  signal?: AbortSignal,
+): Promise<Map<string, LiveQuoteFallback>> {
+  const out = new Map<string, LiveQuoteFallback>();
+  if (symbols.length === 0) return out;
+
+  try {
+    const premiumMap = await browserBinanceClient.getAllPremiumIndex(signal);
+    await Promise.all(
+      symbols.map(async (sym) => {
+        const prem = premiumMap.get(sym);
+        if (!prem || prem.markPrice <= 0) return;
+        let latestBar: LiveQuoteFallback['latestBar'];
+        try {
+          const klines = await browserBinanceClient.getKlines(sym, '15m', 2, signal);
+          const last = klines[klines.length - 1];
+          if (last) {
+            latestBar = {
+              openTime: last.openTime,
+              high: last.high,
+              low: last.low,
+              close: last.close,
+            };
+          }
+        } catch {
+          // fallback to markPrice only if kline fetch fails
+        }
+        out.set(sym, {
+          symbol: sym,
+          markPrice: prem.markPrice,
+          fundingRate: prem.lastFundingRate,
+          latestBar,
+        });
+      }),
+    );
+  } catch {
+    // non-fatal; existing open positions will retry on next scan
+  }
+  return out;
 }

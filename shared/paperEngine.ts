@@ -1,5 +1,7 @@
 import type { Direction, Grade, PairAnalysis } from './types.js';
 import type {
+  EntryExecutionKind,
+  LiveQuoteFallback,
   PaperAccountMetrics,
   PaperAccountState,
   PaperCloseReason,
@@ -17,13 +19,15 @@ export const DEFAULT_PAPER_CONFIG: PaperConfig = {
   riskPerTradeUsd: 5,
   autoTradeAAPlus: true,
   pendingTtlMinutes: 60,
-  makerFeeRate: 0.0002,
-  takerFeeRate: 0.0005,
+  makerFeeRate: 0.0002, // Binance USD-M VIP0 Maker 0.02%
+  takerFeeRate: 0.0005, // Binance USD-M VIP0 Taker 0.05%
 };
 
-const MAINT_MARGIN_RATE = 0.005; // 0.5% conservative Binance isolated MMR + clearance buffer
+const MAINT_MARGIN_RATE = 0.005; // 0.5% conservative Binance tier-1 isolated MMR + liquidation fee buffer
 const COOLDOWN_AFTER_CLOSE_MS = 30 * 60_000; // 2 M15 bars cooldown per symbol after closing
-const MAX_HISTORY_RECORDS = 200;
+const EIGHT_HOURS_MS = 8 * 3_600_000;
+const MAX_EXECUTED_HISTORY = 300;
+const MAX_CANCELLED_HISTORY = 60;
 
 export interface PriceBar {
   open?: number;
@@ -31,6 +35,10 @@ export interface PriceBar {
   low: number;
   close: number;
   time: number;
+  /** Optional funding rate active when an 8h funding settlement occurs on this bar */
+  fundingRate?: number;
+  /** Optional exact timestamp of an 8h funding settlement occurring inside this bar */
+  fundingEventTime?: number;
 }
 
 export interface ComputedOrderSizing {
@@ -47,8 +55,32 @@ function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
 
+function roundToPrecision(price: number, precision: number): number {
+  const p = clamp(Math.round(precision || 4), 0, 8);
+  return Number(price.toFixed(p));
+}
+
 function uid(prefix: string, symbol: string, now: number): string {
   return `${prefix}-${symbol}-${now}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+/** Realistic Binance Stop-Market / Market-Order adverse slippage fraction from symbol spread */
+export function estimateMarketSlippageFrac(spreadBps?: number): number {
+  const halfSpreadBps = Number.isFinite(spreadBps) && (spreadBps ?? 0) > 0 ? (spreadBps! / 2) : 1.0;
+  // Minimum 1.5 bps (0.015%), capped at 12 bps (0.12%)
+  return clamp((halfSpreadBps + 1.0) / 10_000, 0.00015, 0.0012);
+}
+
+/** Apply adverse execution slippage for Market / Stop-Market orders */
+function applyAdverseSlippage(
+  price: number,
+  side: 'BUY' | 'SELL',
+  spreadBps: number,
+  precision: number,
+): number {
+  const slip = estimateMarketSlippageFrac(spreadBps);
+  const raw = side === 'BUY' ? price * (1 + slip) : price * (1 - slip);
+  return roundToPrecision(Math.max(0.00000001, raw), precision);
 }
 
 export function sanitizePaperConfig(partial?: Partial<PaperConfig>): PaperConfig {
@@ -60,8 +92,16 @@ export function sanitizePaperConfig(partial?: Partial<PaperConfig>): PaperConfig
     riskPerTradeUsd: clamp(Number(base.riskPerTradeUsd) || 5, 0.5, 100_000),
     autoTradeAAPlus: Boolean(base.autoTradeAAPlus),
     pendingTtlMinutes: clamp(Math.round(Number(base.pendingTtlMinutes) || 60), 15, 480),
-    makerFeeRate: clamp(Number(base.makerFeeRate) || 0.0002, 0, 0.01),
-    takerFeeRate: clamp(Number(base.takerFeeRate) || 0.0005, 0, 0.01),
+    makerFeeRate: clamp(
+      Number.isFinite(Number(base.makerFeeRate)) ? Number(base.makerFeeRate) : 0.0002,
+      0,
+      0.01,
+    ),
+    takerFeeRate: clamp(
+      Number.isFinite(Number(base.takerFeeRate)) ? Number(base.takerFeeRate) : 0.0005,
+      0,
+      0.01,
+    ),
   };
 }
 
@@ -114,6 +154,10 @@ export function computeAccountMetrics(account: PaperAccountState): PaperAccountM
     account.history.reduce((s, h) => s + h.feesPaid, 0) +
     account.openPositions.reduce((s, p) => s + p.feesPaid, 0);
 
+  const totalFundingPnl =
+    account.history.reduce((s, h) => s + (h.fundingPnlUsd ?? 0), 0) +
+    account.openPositions.reduce((s, p) => s + (p.fundingPnlUsd ?? 0), 0);
+
   const liquidationsCount = executedTrades.filter((h) => h.reason === 'LIQUIDATED').length;
   const totalNetPnl = equity - account.config.initialBalance;
   const totalReturnPct =
@@ -138,6 +182,7 @@ export function computeAccountMetrics(account: PaperAccountState): PaperAccountM
     winRatePct: executedTrades.length > 0 ? (wins.length / executedTrades.length) * 100 : 0,
     profitFactor,
     totalFeesPaid,
+    totalFundingPnl,
     maxDrawdownPct: account.maxDrawdownPct,
     liquidationsCount,
   };
@@ -149,6 +194,7 @@ export function computeOrderSizing(
   direction: Exclude<Direction, 'NEUTRAL'>,
   entryPrice: number,
   stopLoss: number,
+  spreadBps = 2.0,
 ): ComputedOrderSizing | null {
   if (entryPrice <= 0 || stopLoss <= 0 || availableBalance < 1) return null;
   if (direction === 'LONG' && stopLoss >= entryPrice) return null;
@@ -158,11 +204,13 @@ export function computeOrderSizing(
   const stopDistPct = Math.abs(entryPrice - stopLoss) / entryPrice;
   if (stopDistPct < 0.0005) return null;
 
-  const slRoundTripFee = config.makerFeeRate + config.takerFeeRate;
-  const desiredNotional = config.riskPerTradeUsd / (stopDistPct + slRoundTripFee);
+  const slSlippage = estimateMarketSlippageFrac(spreadBps);
+  const slCostFrac = stopDistPct + config.makerFeeRate + config.takerFeeRate + slSlippage;
+  const desiredNotional = config.riskPerTradeUsd / slCostFrac;
 
-  // Isolated margin affordable from available balance (keep 4% buffer for entry fee & rounding)
-  const maxNotionalByMargin = Math.max(0, availableBalance * 0.96) * leverage;
+  // Exact Binance Isolated Margin + 2x Taker fee buffer so even 125x NEVER produces negative availableBalance
+  const marginAndFeeRate = 1 / leverage + 2 * config.takerFeeRate;
+  const maxNotionalByMargin = Math.max(0, availableBalance) / marginAndFeeRate;
   const notionalUsd = Math.min(desiredNotional, maxNotionalByMargin);
 
   // Binance USD-M Futures minimum notional is 5 USDT
@@ -171,7 +219,7 @@ export function computeOrderSizing(
   const qty = notionalUsd / entryPrice;
   const marginUsd = notionalUsd / leverage;
 
-  // Conservative Binance Isolated Liquidation approximation
+  // Conservative Binance Isolated Liquidation approximation (1/lev - MMR)
   const liqMovePct = Math.max(0.002, 1 / leverage - MAINT_MARGIN_RATE);
   const liqPrice =
     direction === 'LONG'
@@ -180,7 +228,7 @@ export function computeOrderSizing(
   const liqBeforeSl =
     direction === 'LONG' ? liqPrice >= stopLoss : liqPrice <= stopLoss;
 
-  const effectiveRiskUsd = notionalUsd * (stopDistPct + slRoundTripFee);
+  const effectiveRiskUsd = Math.min(marginUsd + notionalUsd * config.takerFeeRate, notionalUsd * slCostFrac);
 
   return {
     leverage,
@@ -204,11 +252,22 @@ function updateDrawdownStats(account: PaperAccountState): PaperAccountState {
   };
 }
 
+/** Keeps executed trades up to 300 without letting expired/cancelled pending orders evict real trade history */
 function appendHistory(
   history: PaperTradeRecord[],
   record: PaperTradeRecord,
 ): PaperTradeRecord[] {
-  return [record, ...history].slice(0, MAX_HISTORY_RECORDS);
+  const merged = [record, ...history];
+  const executed: PaperTradeRecord[] = [];
+  const inactive: PaperTradeRecord[] = [];
+  for (const r of merged) {
+    if (r.reason === 'EXPIRED' || r.reason === 'CANCELLED') {
+      if (inactive.length < MAX_CANCELLED_HISTORY) inactive.push(r);
+    } else if (executed.length < MAX_EXECUTED_HISTORY) {
+      executed.push(r);
+    }
+  }
+  return [...executed, ...inactive].sort((a, b) => b.closedAt - a.closedAt);
 }
 
 export function placeLimitOrder(
@@ -244,12 +303,14 @@ export function placeLimitOrder(
   }
 
   const metrics = computeAccountMetrics(account);
+  const spreadBps = Number.isFinite(pair.spreadBps) && pair.spreadBps > 0 ? pair.spreadBps : 2.0;
   const sizing = computeOrderSizing(
     account.config,
     metrics.availableBalance,
     tp.direction,
     tp.entryIdeal,
     tp.stopLoss,
+    spreadBps,
   );
   if (!sizing) {
     return {
@@ -280,6 +341,7 @@ export function placeLimitOrder(
     notionalUsd: sizing.notionalUsd,
     marginUsd: sizing.marginUsd,
     riskUsd: sizing.effectiveRiskUsd,
+    spreadBps,
     pricePrecision: pair.pricePrecision,
     lastMarkPrice: pair.markPrice,
     createdAt: now,
@@ -325,6 +387,7 @@ export function cancelPendingOrder(
     roePct: 0,
     rMultiple: 0,
     feesPaid: 0,
+    fundingPnlUsd: 0,
     pricePrecision: target.pricePrecision,
     openedAt: target.createdAt,
     closedAt: now,
@@ -337,36 +400,105 @@ export function cancelPendingOrder(
   };
 }
 
+/**
+ * Settles Binance 8-hour funding fee when an open position crosses 00:00 / 08:00 / 16:00 UTC
+ * (or an explicit historical fundingEventTime). Positive funding: LONG pays, SHORT receives.
+ */
+function settlePositionFunding(
+  walletBalance: number,
+  pos: PaperPosition,
+  barTime: number,
+  markPrice: number,
+  fundingRate?: number,
+  fundingEventTime?: number,
+): { walletBalance: number; position: PaperPosition } {
+  if (fundingRate === undefined || !Number.isFinite(fundingRate) || fundingRate === 0) {
+    return { walletBalance, position: pos };
+  }
+
+  let shouldSettle = false;
+  let settledAt = barTime;
+
+  if (fundingEventTime !== undefined) {
+    if (fundingEventTime > pos.lastFundingSettledAt && fundingEventTime <= barTime) {
+      shouldSettle = true;
+      settledAt = fundingEventTime;
+    }
+  } else {
+    const prevBucket = Math.floor(pos.lastFundingSettledAt / EIGHT_HOURS_MS);
+    const currBucket = Math.floor(barTime / EIGHT_HOURS_MS);
+    if (currBucket > prevBucket) {
+      shouldSettle = true;
+      settledAt = currBucket * EIGHT_HOURS_MS;
+    }
+  }
+
+  if (!shouldSettle) return { walletBalance, position: pos };
+
+  const notional = pos.remainingQty * markPrice;
+  // Positive fundingRate => LONG pays (-), SHORT receives (+)
+  const rawFundingDelta = (pos.direction === 'LONG' ? -1 : 1) * notional * fundingRate;
+  // Clamp wallet floor honestly
+  const nextWallet = Math.max(0, walletBalance + rawFundingDelta);
+  const actualFundingDelta = nextWallet - walletBalance;
+
+  return {
+    walletBalance: nextWallet,
+    position: {
+      ...pos,
+      fundingPnlUsd: (pos.fundingPnlUsd ?? 0) + actualFundingDelta,
+      lastFundingSettledAt: settledAt,
+    },
+  };
+}
+
 function finalizePosition(
   walletBalance: number,
   pos: PaperPosition,
-  exitPrice: number,
+  rawTriggerPrice: number,
   reason: PaperCloseReason,
   closedAt: number,
   config: PaperConfig,
 ): { walletBalance: number; record: PaperTradeRecord } {
+  const isLong = pos.direction === 'LONG';
+  let exitPrice = rawTriggerPrice;
   let finalDelta = 0;
   let exitFee = 0;
 
   if (reason === 'LIQUIDATED') {
-    // Entire remaining isolated margin is wiped (entryFee was already deducted at open)
+    // Isolated Margin: entire remaining isolated margin is wiped (liquidation clearance fee absorbed within margin)
     finalDelta = -pos.marginUsd;
     exitFee = 0;
   } else {
-    const grossFinal =
-      pos.direction === 'LONG'
-        ? (exitPrice - pos.entryPrice) * pos.remainingQty
-        : (pos.entryPrice - exitPrice) * pos.remainingQty;
-    const feeRate =
-      reason === 'TP2_HIT' ? config.makerFeeRate : config.takerFeeRate;
+    // Apply realistic adverse slippage on Stop-Market SL/BE and Market Close (Limit TP2 gets exact limit price)
+    const isMarketExit = reason === 'SL_HIT' || reason === 'TP1_BE' || reason === 'MANUAL_CLOSE';
+    if (isMarketExit) {
+      exitPrice = applyAdverseSlippage(
+        rawTriggerPrice,
+        isLong ? 'SELL' : 'BUY',
+        pos.spreadBps || 2.0,
+        pos.pricePrecision,
+      );
+    }
+
+    const grossFinal = isLong
+      ? (exitPrice - pos.entryPrice) * pos.remainingQty
+      : (pos.entryPrice - exitPrice) * pos.remainingQty;
+    const feeRate = reason === 'TP2_HIT' ? config.makerFeeRate : config.takerFeeRate;
     exitFee = pos.remainingQty * exitPrice * feeRate;
-    finalDelta = grossFinal - exitFee;
+
+    // Isolated Margin invariant: single isolated position can NEVER lose more than its remaining margin
+    finalDelta = Math.max(-pos.marginUsd, grossFinal - exitFee);
   }
 
   const nextWallet = Math.max(0, walletBalance + finalDelta);
+  const actualWalletDelta = nextWallet - walletBalance;
   const totalFees = pos.feesPaid + exitFee;
-  // Total trade net PnL includes entryFeePaid (already deducted at open), partial TP1 net PnL, and finalDelta
-  const totalNetPnl = pos.realizedPartialPnl + finalDelta - pos.entryFeePaid;
+  const fundingPnl = pos.fundingPnlUsd ?? 0;
+
+  // Exact conservation identity:
+  // walletChangeForTrade = -entryFeePaid + realizedPartialPnl + fundingPnl + actualWalletDelta
+  const totalNetPnl = pos.realizedPartialPnl + fundingPnl + actualWalletDelta - pos.entryFeePaid;
   const initialMargin = pos.initialNotionalUsd / Math.max(1, pos.leverage);
   const roePct = initialMargin > 0 ? (totalNetPnl / initialMargin) * 100 : 0;
   const rMultiple = pos.riskUsd > 0 ? totalNetPnl / pos.riskUsd : 0;
@@ -380,6 +512,7 @@ function finalizePosition(
     score: pos.score,
     archetype: pos.archetype,
     source: pos.source,
+    entryExecution: pos.entryExecution ?? 'MAKER',
     leverage: pos.leverage,
     entryPrice: pos.entryPrice,
     exitPrice,
@@ -392,6 +525,7 @@ function finalizePosition(
     roePct,
     rMultiple,
     feesPaid: totalFees,
+    fundingPnlUsd: fundingPnl,
     pricePrecision: pos.pricePrecision,
     openedAt: pos.openedAt,
     closedAt,
@@ -431,7 +565,8 @@ export function closePositionMarket(
 
 /**
  * Evaluates a single price bar against an open position using conservative institutional order:
- * 1) Liquidation -> 2) Stop Loss / Break-Even -> 3) TP1 (50% partial + move SL to BE) -> 4) TP2 (runner)
+ * 0) 8h Funding Settlement (if crossed) -> 1) Liquidation -> 2) Stop Loss / Break-Even (with real slippage)
+ * -> 3) TP1 (50% Maker Limit + move SL to fee-covered BE) -> 4) TP2 (50% Maker Limit runner)
  */
 export function evaluatePositionAgainstBar(
   walletBalance: number,
@@ -442,32 +577,47 @@ export function evaluatePositionAgainstBar(
 ): { walletBalance: number; position: PaperPosition | null; closedRecord: PaperTradeRecord | null } {
   const isLong = pos.direction === 'LONG';
 
+  // 0. Settle Binance 8-hour funding fee if crossed during this bar
+  const funded = settlePositionFunding(
+    walletBalance,
+    pos,
+    bar.time,
+    bar.close,
+    bar.fundingRate,
+    bar.fundingEventTime,
+  );
+  let nextWallet = funded.walletBalance;
+  let updatedPos = funded.position;
+
   // 1. Liquidation check FIRST (worst-case honest check)
-  const hitLiq = isLong ? bar.low <= pos.liqPrice : bar.high >= pos.liqPrice;
+  const hitLiq = isLong ? bar.low <= updatedPos.liqPrice : bar.high >= updatedPos.liqPrice;
   if (hitLiq) {
-    const res = finalizePosition(walletBalance, pos, pos.liqPrice, 'LIQUIDATED', bar.time, config);
+    const res = finalizePosition(nextWallet, updatedPos, updatedPos.liqPrice, 'LIQUIDATED', bar.time, config);
     return { walletBalance: res.walletBalance, position: null, closedRecord: res.record };
   }
 
-  // 2. Stop Loss / Break-Even check SECOND (conservative: SL wins over TP if both inside same candle)
-  const hitSl = isLong ? bar.low <= pos.stopLoss : bar.high >= pos.stopLoss;
+  // 2. Stop Loss / Break-Even check SECOND (conservative: SL wins over TP if both touched inside same bar)
+  const hitSl = isLong ? bar.low <= updatedPos.stopLoss : bar.high >= updatedPos.stopLoss;
   if (hitSl) {
-    const reason: PaperCloseReason = pos.tp1Hit ? 'TP1_BE' : 'SL_HIT';
-    const res = finalizePosition(walletBalance, pos, pos.stopLoss, reason, bar.time, config);
+    const reason: PaperCloseReason = updatedPos.tp1Hit ? 'TP1_BE' : 'SL_HIT';
+    const res = finalizePosition(nextWallet, updatedPos, updatedPos.stopLoss, reason, bar.time, config);
     return { walletBalance: res.walletBalance, position: null, closedRecord: res.record };
   }
 
-  let nextWallet = walletBalance;
-  let updatedPos: PaperPosition = {
-    ...pos,
+  updatedPos = {
+    ...updatedPos,
     markPrice: bar.close,
     lastUpdatedAt: bar.time,
   };
 
   if (allowTakeProfit) {
-    // 3. TP1: close 50% at TP1 Limit (Maker) & trail SL to Break-Even (+0.08% fee buffer)
-    const hitTp1 = !updatedPos.tp1Hit && (isLong ? bar.high >= updatedPos.tp1 : bar.low <= updatedPos.tp1);
+    let triggeredTp1ThisBar = false;
+
+    // 3. TP1: close 50% at TP1 Limit (Maker 0.02%, 0 slippage) & trail SL to fee+slippage covered Break-Even
+    const hitTp1 =
+      !updatedPos.tp1Hit && (isLong ? bar.high >= updatedPos.tp1 : bar.low <= updatedPos.tp1);
     if (hitTp1) {
+      triggeredTp1ThisBar = true;
       const closeQty = updatedPos.remainingQty * 0.5;
       const gross1 = isLong
         ? (updatedPos.tp1 - updatedPos.entryPrice) * closeQty
@@ -476,9 +626,18 @@ export function evaluatePositionAgainstBar(
       const net1 = gross1 - fee1;
       nextWallet = Math.max(0, nextWallet + net1);
 
-      const beStop = isLong
-        ? updatedPos.entryPrice * 1.0008
-        : updatedPos.entryPrice * 0.9992;
+      const entryFeeRate =
+        updatedPos.entryExecution === 'TAKER' ? config.takerFeeRate : config.makerFeeRate;
+      const slipFrac = estimateMarketSlippageFrac(updatedPos.spreadBps);
+      const beOffset = entryFeeRate + config.takerFeeRate + slipFrac + 0.0002;
+      const rawBeStop = isLong
+        ? updatedPos.entryPrice * (1 + beOffset)
+        : updatedPos.entryPrice * (1 - beOffset);
+      // Cap BE safely strictly before TP1
+      const cappedBeStop = isLong
+        ? Math.min(rawBeStop, updatedPos.entryPrice + (updatedPos.tp1 - updatedPos.entryPrice) * 0.25)
+        : Math.max(rawBeStop, updatedPos.entryPrice - (updatedPos.entryPrice - updatedPos.tp1) * 0.25);
+      const beStop = roundToPrecision(cappedBeStop, updatedPos.pricePrecision);
 
       updatedPos = {
         ...updatedPos,
@@ -491,8 +650,17 @@ export function evaluatePositionAgainstBar(
       };
     }
 
-    // 4. TP2: close remaining 50% runner
-    const hitTp2 = updatedPos.tp1Hit && (isLong ? bar.high >= updatedPos.tp2 : bar.low <= updatedPos.tp2);
+    // 4. TP2: close remaining 50% runner.
+    // Conservative guard: if TP1 just triggered on THIS bar, only trigger same-bar TP2 if bar CLOSE also stayed beyond TP2.
+    const hitTp2 =
+      updatedPos.tp1Hit &&
+      (triggeredTp1ThisBar
+        ? isLong
+          ? bar.close >= updatedPos.tp2
+          : bar.close <= updatedPos.tp2
+        : isLong
+          ? bar.high >= updatedPos.tp2
+          : bar.low <= updatedPos.tp2);
     if (hitTp2) {
       const res = finalizePosition(nextWallet, updatedPos, updatedPos.tp2, 'TP2_HIT', bar.time, config);
       return { walletBalance: res.walletBalance, position: null, closedRecord: res.record };
@@ -504,7 +672,7 @@ export function evaluatePositionAgainstBar(
 
 /**
  * Evaluates a single price bar against a pending Limit Order:
- * checks expiry, runaway TP1 miss, and Limit Entry fill (+ conservative same-bar SL/Liq guard).
+ * checks TTL expiry, runaway TP1 miss, and Limit Entry fill (distinguishing resting MAKER vs immediate marketable TAKER + slippage).
  */
 export function evaluatePendingOrderAgainstBar(
   walletBalance: number,
@@ -540,6 +708,7 @@ export function evaluatePendingOrderAgainstBar(
       roePct: 0,
       rMultiple: 0,
       feesPaid: 0,
+      fundingPnlUsd: 0,
       pricePrecision: order.pricePrecision,
       openedAt: order.createdAt,
       closedAt: bar.time,
@@ -553,7 +722,6 @@ export function evaluatePendingOrderAgainstBar(
   const touchedLimit = isLong ? bar.low <= order.limitPrice : bar.high >= order.limitPrice;
 
   if (!touchedLimit) {
-    // Cancel if price already ran away and hit TP1 without ever filling our Limit Entry
     const missedToTp1 = isLong ? bar.high >= order.tp1 : bar.low <= order.tp1;
     if (missedToTp1) {
       const expiredRec: PaperTradeRecord = {
@@ -577,6 +745,7 @@ export function evaluatePendingOrderAgainstBar(
         roePct: 0,
         rMultiple: 0,
         feesPaid: 0,
+        fundingPnlUsd: 0,
         pricePrecision: order.pricePrecision,
         openedAt: order.createdAt,
         closedAt: bar.time,
@@ -592,15 +761,32 @@ export function evaluatePendingOrderAgainstBar(
     };
   }
 
-  // 3. Limit Filled -> open position & deduct Maker entry fee
-  const fillPrice =
-    bar.open !== undefined && ((isLong && bar.open < order.limitPrice) || (!isLong && bar.open > order.limitPrice))
-      ? bar.open
-      : order.limitPrice;
+  // 3. Real Binance Maker vs Taker classification:
+  // If limit crosses the opening/market price immediately (marketable limit), fills as TAKER (0.05% + half-spread).
+  // If resting on the book and touched during the bar, fills cleanly at exact limitPrice as MAKER (0.02%, 0 slippage).
+  const refOpen = bar.open ?? order.lastMarkPrice;
+  const isMarketable = isLong ? refOpen <= order.limitPrice : refOpen >= order.limitPrice;
+  const entryExecution: EntryExecutionKind = isMarketable ? 'TAKER' : 'MAKER';
+
+  let fillPrice = order.limitPrice;
+  if (isMarketable) {
+    const slippedOpen = applyAdverseSlippage(
+      refOpen,
+      isLong ? 'BUY' : 'SELL',
+      order.spreadBps || 2.0,
+      order.pricePrecision,
+    );
+    // Real limit order still cannot fill worse than its own limitPrice cap
+    fillPrice = isLong
+      ? Math.min(order.limitPrice, slippedOpen)
+      : Math.max(order.limitPrice, slippedOpen);
+  }
 
   const entryNotional = order.qty * fillPrice;
-  const entryFee = entryNotional * config.makerFeeRate;
+  const entryFeeRate = entryExecution === 'TAKER' ? config.takerFeeRate : config.makerFeeRate;
+  const entryFee = entryNotional * entryFeeRate;
   const walletAfterFee = Math.max(0, walletBalance - entryFee);
+  const actualEntryFee = walletBalance - walletAfterFee;
 
   const liqMovePct = Math.max(0.002, 1 / order.leverage - MAINT_MARGIN_RATE);
   const liqPrice = isLong ? fillPrice * (1 - liqMovePct) : fillPrice * (1 + liqMovePct);
@@ -615,6 +801,7 @@ export function evaluatePendingOrderAgainstBar(
     score: order.score,
     archetype: order.archetype,
     source: order.source,
+    entryExecution,
     leverage: order.leverage,
     entryPrice: fillPrice,
     initialStopLoss: order.stopLoss,
@@ -628,17 +815,20 @@ export function evaluatePendingOrderAgainstBar(
     initialNotionalUsd: entryNotional,
     marginUsd: entryNotional / order.leverage,
     riskUsd: order.riskUsd,
+    spreadBps: order.spreadBps || 2.0,
     tp1Hit: false,
     realizedPartialPnl: 0,
-    entryFeePaid: entryFee,
-    feesPaid: entryFee,
+    fundingPnlUsd: 0,
+    lastFundingSettledAt: bar.time,
+    entryFeePaid: actualEntryFee,
+    feesPaid: actualEntryFee,
     pricePrecision: order.pricePrecision,
     markPrice: bar.close,
     openedAt: bar.time,
     lastUpdatedAt: bar.time,
   };
 
-  // Conservative same-bar guard: check Liq & SL on fill bar (do NOT assume same-bar TP on fill bar)
+  // Conservative same-bar guard: check Liq & SL on fill bar (never assume same-bar TP on fill bar)
   const guard = evaluatePositionAgainstBar(walletAfterFee, newPos, bar, config, false);
   return {
     walletBalance: guard.walletBalance,
@@ -650,8 +840,8 @@ export function evaluatePendingOrderAgainstBar(
 
 /**
  * Live Paper Trading tick executed on every scan update:
- * 1) Evaluates Open Positions against latest markPrice & live candle high/low
- * 2) Evaluates Pending Limit Orders (fills & expiries)
+ * 1) Evaluates Open Positions against latest markPrice, strict post-creation M15 high/low & 8h funding
+ * 2) Evaluates Pending Limit Orders (fills & expiries) — including symbols that dropped out of Top-30 via fallbackQuotes
  * 3) Auto-places new Pending Limit Orders on Grade A / A+ setups up to maxPositions
  */
 export function processLiveScanTick(
@@ -659,6 +849,7 @@ export function processLiveScanTick(
   pairs: PairAnalysis[],
   now = Date.now(),
   minAutoGrade: 'A' | 'B' = 'A',
+  fallbackQuotes?: Map<string, LiveQuoteFallback>,
 ): { account: PaperAccountState; events: string[] } {
   const bySymbol = new Map<string, PairAnalysis>();
   for (const p of pairs) bySymbol.set(p.symbol, p);
@@ -670,33 +861,60 @@ export function processLiveScanTick(
   let nextHistory = [...account.history];
   const nextCooldown = { ...account.symbolCooldownUntil };
 
-  // Build conservative bar for a live pair (uses latest M15 candle range ONLY if it opened/updated after order/position timestamp)
-  const buildLiveBar = (pair: PairAnalysis, refTime: number): PriceBar => {
-    const lb = pair.latestBar;
-    if (lb && lb.openTime >= refTime - 60_000) {
+  // STRICT post-timestamp bar range: ONLY include candle high/low if candle opened STRICTLY AFTER refTime (no phantom pre-order wicks!)
+  const resolveLiveBar = (symbol: string, refTime: number): PriceBar | null => {
+    const live = bySymbol.get(symbol);
+    if (live) {
+      const lb = live.latestBar;
+      if (lb && lb.openTime >= refTime) {
+        return {
+          high: Math.max(lb.high, live.markPrice),
+          low: Math.min(lb.low, live.markPrice),
+          close: live.markPrice,
+          time: now,
+          fundingRate: live.fundingRate,
+        };
+      }
       return {
-        high: Math.max(lb.high, pair.markPrice),
-        low: Math.min(lb.low, pair.markPrice),
-        close: pair.markPrice,
+        high: live.markPrice,
+        low: live.markPrice,
+        close: live.markPrice,
         time: now,
+        fundingRate: live.fundingRate,
       };
     }
-    return {
-      high: pair.markPrice,
-      low: pair.markPrice,
-      close: pair.markPrice,
-      time: now,
-    };
+
+    const fb = fallbackQuotes?.get(symbol);
+    if (fb && fb.markPrice > 0) {
+      const lb = fb.latestBar;
+      if (lb && lb.openTime >= refTime) {
+        return {
+          high: Math.max(lb.high, fb.markPrice),
+          low: Math.min(lb.low, fb.markPrice),
+          close: fb.markPrice,
+          time: now,
+          fundingRate: fb.fundingRate,
+        };
+      }
+      return {
+        high: fb.markPrice,
+        low: fb.markPrice,
+        close: fb.markPrice,
+        time: now,
+        fundingRate: fb.fundingRate,
+      };
+    }
+
+    return null;
   };
 
   // 1. Update open positions
   for (const pos of account.openPositions) {
-    const live = bySymbol.get(pos.symbol);
-    if (!live) {
+    const bar = resolveLiveBar(pos.symbol, pos.lastUpdatedAt);
+    if (!bar) {
       nextOpen.push(pos);
       continue;
     }
-    const bar = buildLiveBar(live, pos.lastUpdatedAt);
     const res = evaluatePositionAgainstBar(wallet, pos, bar, account.config, true);
     wallet = res.walletBalance;
     if (res.closedRecord) {
@@ -715,8 +933,8 @@ export function processLiveScanTick(
 
   // 2. Update pending limit orders
   for (const ord of account.pendingOrders) {
-    const live = bySymbol.get(ord.symbol);
-    if (!live) {
+    const bar = resolveLiveBar(ord.symbol, ord.createdAt);
+    if (!bar) {
       if (now >= ord.expiresAt) {
         const exp = evaluatePendingOrderAgainstBar(
           wallet,
@@ -730,7 +948,6 @@ export function processLiveScanTick(
       }
       continue;
     }
-    const bar = buildLiveBar(live, ord.createdAt);
     const res = evaluatePendingOrderAgainstBar(wallet, ord, bar, account.config);
     wallet = res.walletBalance;
     if (res.closedRecord) {
@@ -741,7 +958,7 @@ export function processLiveScanTick(
     } else if (res.openedPosition) {
       nextOpen.push(res.openedPosition);
       events.push(
-        `Limit terisi: ${ord.baseAsset} ${ord.direction} ${ord.leverage}x @${res.openedPosition.entryPrice}`,
+        `Limit terisi (${res.openedPosition.entryExecution}): ${ord.baseAsset} ${ord.direction} ${ord.leverage}x @${res.openedPosition.entryPrice}`,
       );
     } else if (res.pendingOrder) {
       nextPending.push(res.pendingOrder);
