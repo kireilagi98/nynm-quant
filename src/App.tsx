@@ -146,6 +146,9 @@ export function App() {
   const isScanningRef = useRef(false);
   const nextRefreshAtRef = useRef<number | null>(null);
   const lastScannedM15BucketRef = useRef<number>(0);
+  const lastScanSuccessAtRef = useRef<number>(0);
+  const lastSilentAttemptAtRef = useRef<number>(0);
+  const [chartSyncKey, setChartSyncKey] = useState<number>(0);
 
   const [riskMode, setRiskMode] = useState<'USD' | 'PCT'>(() => readStoredRiskMode());
   const [riskFixedUsd, setRiskFixedUsd] = useState<number>(() =>
@@ -231,6 +234,7 @@ export function App() {
 
       isScanningRef.current = true;
       if (silent) {
+        lastSilentAttemptAtRef.current = Date.now();
         setIsSyncingBg(true);
       } else {
         setIsScanning(true);
@@ -243,7 +247,14 @@ export function App() {
           controller.signal,
         );
         if (seq !== scanSeqRef.current) return;
-        lastScannedM15BucketRef.current = Math.floor(Date.now() / 900_000);
+        const completedAt = Date.now();
+        const completedBucket = Math.floor(completedAt / 900_000);
+        const bucketChanged = completedBucket !== lastScannedM15BucketRef.current;
+        lastScannedM15BucketRef.current = completedBucket;
+        lastScanSuccessAtRef.current = completedAt;
+        if (!silent || bucketChanged) {
+          setChartSyncKey(completedAt);
+        }
         setScanData(json);
         // Prevent zombie positions: fetch live quotes for any active/pending symbol that fell outside Top-N scan
         const scannedSet = new Set(json.pairs.map((p) => p.symbol));
@@ -337,8 +348,11 @@ export function App() {
   }, [runScan]);
 
   // Wall-clock scheduler:
-  // - Mode `-1` (Full Dynamic Live WS): displays exact countdown to next M15 close (`:00/:15/:30/:45`)
-  //   and provides a safety wall-clock fallback (+4s grace) if WS missed a `k.x === true` close frame.
+  // - Mode `-1` (Full Dynamic Live WS):
+  //   1) Displays live countdown to next M15 close (`:00/:15/:30/:45`)
+  //   2) Immediately runs silent background sync ~4-6s after every M15 candle close (retries in 30s if transient error)
+  //   3) Also runs a quiet background sync every 3 minutes (180s, ~2% of Binance REST quota!) so delayed OI/Taker
+  //      publications and coins newly breaking into Top-16 volume (e.g. 1000PEPEUSDT) auto-place orders without manual Sync!
   // - Mode `> 0` (polling fallback): wall-clock interval immune to background-tab throttling.
   const checkDueAutoRefresh = useCallback(() => {
     const mode = autoRefreshRef.current;
@@ -348,14 +362,18 @@ export function App() {
       const nextBoundaryMs = (currBucket + 1) * 900_000;
       const remSec = Math.max(0, Math.ceil((nextBoundaryMs - now) / 1000));
       setNextRefreshIn(remSec);
-      // Safety fallback: if we rolled past a new M15 boundary by >= 4s and haven't synced this candle yet
-      if (
+
+      if (isScanningRef.current) return;
+      const retryCooldownOk = now - lastSilentAttemptAtRef.current >= 30_000;
+      const needsM15CloseSync =
         lastScannedM15BucketRef.current > 0 &&
         currBucket > lastScannedM15BucketRef.current &&
-        now - currBucket * 900_000 >= 4_000 &&
-        !isScanningRef.current
-      ) {
-        lastScannedM15BucketRef.current = currBucket;
+        now - currBucket * 900_000 >= 5_000;
+      const needsPeriodicBgSync =
+        lastScanSuccessAtRef.current > 0 &&
+        now - lastScanSuccessAtRef.current >= 180_000;
+
+      if (retryCooldownOk && (needsM15CloseSync || needsPeriodicBgSync)) {
         void runScan(true, true);
       }
       return;
@@ -599,7 +617,7 @@ export function App() {
     (_closedOpenTime: number) => {
       if (autoRefreshRef.current !== -1) return;
       if (isScanningRef.current) return;
-      lastScannedM15BucketRef.current = Math.floor(Date.now() / 900_000);
+      // Do NOT stamp lastScannedM15BucketRef before runScan succeeds so transient failures retry cleanly
       void runScan(true, true);
     },
     [runScan],
@@ -838,7 +856,7 @@ export function App() {
               livePrice={selectedPair ? livePrices[selectedPair.symbol] : undefined}
               liveFundingRate={selectedPair ? liveFunding[selectedPair.symbol] : undefined}
               liveKline={selectedPair ? liveKlines[selectedPair.symbol] : undefined}
-              chartSyncKey={scanData?.scannedAt}
+              chartSyncKey={chartSyncKey}
               onCopySuccess={showToast}
               onBackToScanner={() => setMobileView('SCANNER')}
             />

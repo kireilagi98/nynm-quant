@@ -283,7 +283,8 @@ git push origin main
 | `f7af4dc` | Deep scan #2 (6 bug): stale-HTTP vs WS 1d guard, reset backoff WS hanya di `onmessage` + listener `offline`, perbaikan `fundingPnlUsd` kartu mobile, fallback `Max Posisi 10`, sinkronisasi nominal Reset, & perbaikan JSX `<em>future leakage</em>` + countdown `<1m`. |
 | `72fde1f` | Penambahan dokumen serah terima teknis lengkap `HANDOVER.md`. |
 | `a55a5cb` | Perbaikan eksekusi tab background (Brave/Chrome): wall-clock `nextRefreshAt` + `visibilitychange` catch-up scan, flush WS langsung di `onmessage`, & pelacakan `high`/`low` intra-batch agar sentuhan Limit/TP/SL di tab background tidak terlewat. |
-| *(latest)* | **Mode Full Dinamis WebSocket (`useBinanceDynamicStream`):** 1 soket gabungan `@markPrice@1s` + `@kline_15m` untuk Top-N + BTC + Paper + Locked; live harga BTC/tabel/drawer, live candlestick & Delta/CVD in-place di `PairChart` (`● LIVE`, 0 flicker), TopBar default `Live WS · M15 MM:SS`, serta auto re-eval senyap tepat saat candle M15 tutup (`k.x === true` + wall-clock fallback) sehingga kuota REST turun ~90%. |
+| `d349a22` | **Mode Full Dinamis WebSocket (`useBinanceDynamicStream`):** 1 soket gabungan `@markPrice@1s` + `@kline_15m` untuk Top-N + BTC + Paper + Locked; live harga BTC/tabel/drawer, live candlestick & Delta/CVD in-place di `PairChart` (`● LIVE`, 0 flicker), TopBar default `Live WS · M15 MM:SS`, serta auto re-eval senyap tepat saat candle M15 tutup (`k.x === true` + wall-clock fallback). |
+| *(latest)* | Perbaikan keandalan auto-sync mode `Live WS`: tunda close M15 ke `4d` (tunggu propagasi REST Binance), update `lastScannedM15BucketRef` hanya pasca-sukses (auto-retry 30d jika gagal), silent background sync tiap 3 menit (`~2%` kuota REST) untuk menangkap OI/Taker yang rilis terlambat & pair baru masuk Top 16 (mis. `1000PEPEUSDT`) tanpa mereset `PairChart`. |
 
 ---
 

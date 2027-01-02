@@ -34,7 +34,7 @@ const BINANCE_MARKET_STREAM = 'wss://fstream.binance.com/market/stream?streams='
 const MAX_SYMBOLS_PER_SOCKET = 45; // 45 * 2 = 90 streams (well below Binance's 200-stream limit)
 const SYMBOL_CHANGE_DEBOUNCE_MS = 600;
 const BATCH_FLUSH_INTERVAL_MS = 850;
-const CANDLE_CLOSE_DEBOUNCE_MS = 1_800;
+const CANDLE_CLOSE_DEBOUNCE_MS = 4_000; // Give Binance REST nodes 4s after :00/:15/:30/:45 to publish closed klines
 const STALE_WATCHDOG_MS = 25_000;
 const BASE_RECONNECT_MS = 2_000;
 const MAX_RECONNECT_MS = 30_000;
